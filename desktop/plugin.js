@@ -120,46 +120,74 @@ function b64ToBytes(b64) {
   return out
 }
 
-/** Gapless Web Audio player for raw 16-bit LE PCM chunks (stream preview):
- *  every push() schedules an AudioBufferSourceNode right after the previous
- *  one ends, so audio starts as soon as the first bytes arrive instead of
- *  waiting for the full clip. A plain <audio> element cannot play raw PCM. */
+/** Gapless Web Audio player for raw 16-bit LE PCM chunks (stream preview).
+ *  A plain <audio> element cannot play raw PCM. Chunks are chained as
+ *  AudioBufferSourceNodes with scheduled start times — BUT playback waits for
+ *  a ~0.8s PRE-BUFFER first: generation runs only ~1.4x realtime, so
+ *  starting on the first arrived chunk (tens of ms of audio) left no cushion
+ *  and every late chunk became an audible gap ("choppy playback"). With the
+ *  cushion, supply outpaces consumption and scheduling stays continuous.
+ *  finish() flushes whatever is pending so short clips still play. */
 function createPcmPlayer() {
   const AC = window.AudioContext || window.webkitAudioContext
   if (!AC) throw new Error('Web Audio unavailable')
   const ctx = new AC()
+  // Resume inside the user gesture that created us: an AudioContext born
+  // after an await may stay suspended, and a suspended context plays
+  // silently — "play pressed, no sound".
+  if (ctx.state === 'suspended' && ctx.resume) ctx.resume().catch(() => {})
   let nextTime = 0
   let rate = 44100
   let channels = 1
   let started = false
-  return {
-    configure(r, ch) { if (r > 0) rate = r; if (ch > 0) channels = ch },
-    push(bytes) {
-      const n = bytes.byteLength >> 1
-      if (n <= 0) return
-      const i16 = new Int16Array(bytes.buffer, bytes.byteOffset, n)
-      const frames = channels > 1 ? Math.floor(n / channels) : n
-      if (frames <= 0) return
+  const pending = []
+  let pendingSamples = 0
+  const toFrames = (bytes) => {
+    const n = bytes.byteLength >> 1
+    if (n <= 0) return null
+    const i16 = new Int16Array(bytes.buffer, bytes.byteOffset, n)
+    const frames = channels > 1 ? Math.floor(n / channels) : n
+    if (frames <= 0) return null
+    const f32 = new Float32Array(frames * channels)
+    for (let i = 0; i < frames; i += 1) {
+      for (let c = 0; c < channels; c += 1) f32[i * channels + c] = i16[i * channels + c] / 32768
+    }
+    return { f32, frames }
+  }
+  const schedule = () => {
+    while (pending.length) {
+      const { f32, frames } = pending.shift()
       const buf = ctx.createBuffer(channels, frames, rate)
       if (channels === 1) {
-        const d = buf.getChannelData(0)
-        for (let i = 0; i < frames; i += 1) d[i] = i16[i] / 32768
+        buf.getChannelData(0).set(f32)
       } else {
         for (let c = 0; c < channels; c += 1) {
           const d = buf.getChannelData(c)
-          for (let i = 0; i < frames; i += 1) d[i] = i16[i * channels + c] / 32768
+          for (let i = 0; i < frames; i += 1) d[i] = f32[i * channels + c]
         }
       }
       const src = ctx.createBufferSource()
       src.buffer = buf
       src.connect(ctx.destination)
-      const t = Math.max(ctx.currentTime + 0.05, nextTime)
+      const t = Math.max(ctx.currentTime + 0.02, nextTime)
       src.start(t)
       nextTime = t + buf.duration
       started = true
-      if (ctx.state === 'suspended' && ctx.resume) ctx.resume().catch(() => {})
+    }
+  }
+  return {
+    configure(r, ch) { if (r > 0) rate = r; if (ch > 0) channels = ch },
+    push(bytes) {
+      const conv = toFrames(bytes)
+      if (!conv) return
+      pending.push(conv)
+      pendingSamples += conv.frames
+      // Start only once the pre-buffer (~0.8s) is full; once started, keep
+      // scheduling so playback never waits on the poller again.
+      if (started || pendingSamples >= rate * channels * 0.8) schedule()
     },
     finish(onEnd) {
+      schedule()  // flush pending even below the pre-buffer (short clips)
       if (!started) {
         try { ctx.close() } catch (err) { /* already closed */ }
         if (onEnd) onEnd('no audio')
@@ -176,8 +204,8 @@ function createPcmPlayer() {
 }
 
 /** Stream preview: poll /preview_job?offset=N for incremental 16-bit PCM and
- *  feed the gapless player, so playback begins with the first generated
- *  seconds (~2s) instead of the whole clip (~16s for the default text).
+ *  feed the pre-buffered gapless player, so playback starts ~0.8s of audio
+ *  into generation instead of waiting for the whole clip (~16s default text).
  *  Routers without stream support fall back: the job re-synthesizes as WAV
  *  and the done response carries audio_b64 like the non-stream path. */
 async function previewVoiceStream(voiceId, text) {
@@ -185,18 +213,19 @@ async function previewVoiceStream(voiceId, text) {
   $phase.set('synth')
   $elapsed.set(0)
   const t0 = Date.now()
-  let player = null
+  // Created SYNCHRONOUSLY (inside the click gesture) — see createPcmPlayer.
+  const player = createPcmPlayer()
   try {
     const body = { stream: true }
     if (voiceId) body.voice_id = voiceId
     if (text) body.text = text
     const res = await withTimeout(CTX.rest('/preview', { method: 'POST', body }), RPC_TIMEOUT_MS)
     if (!res || !res.ok) {
+      player.stop()
       host.notify({ kind: 'error', message: (res && res.message) || 'preview failed' })
       return
     }
-    if (res.audio_b64) { $phase.set('playing'); playBase64(res.audio_b64, () => $phase.set('idle')); return }  // legacy backend ignores stream
-    player = createPcmPlayer()
+    if (res.audio_b64) { player.stop(); $phase.set('playing'); playBase64(res.audio_b64, () => $phase.set('idle')); return }  // legacy backend ignores stream
     let offset = 0
     let fallbackNotified = false
     const deadline = Date.now() + PREVIEW_DEADLINE_MS
@@ -213,7 +242,7 @@ async function previewVoiceStream(voiceId, text) {
       }
       if (st.state === 'done') {
         if (st.audio_b64) {  // stream fell back to a full WAV (older router)
-          if (player) { player.stop(); player = null }
+          player.stop()
           if (st.fallback && !fallbackNotified) {
             fallbackNotified = true
             host.notify({ kind: 'info', message: 'router does not support streaming — played full WAV' })
@@ -223,19 +252,18 @@ async function previewVoiceStream(voiceId, text) {
           return
         }
         const p = player
-        player = null
         p.finish((err) => {
           if (err) host.notify({ kind: 'error', message: 'stream produced no audio' })
           $phase.set('idle')
         })
         return
       }
-      if (Date.now() > deadline) { host.notify({ kind: 'error', message: 'preview timed out' }); return }
+      if (Date.now() > deadline) { player.stop(); host.notify({ kind: 'error', message: 'preview timed out' }); return }
     }
   } catch (err) {
+    try { player.stop() } catch (stopErr) { /* already closed */ }
     host.notify({ kind: 'error', message: String((err && err.message) || err) })
   } finally {
-    if (player) { try { player.stop() } catch (err) { /* already closed */ } }
     $busy.set(false)
     if ($phase.get() !== 'playing') $phase.set('idle')
   }
@@ -245,7 +273,10 @@ async function previewVoiceStream(voiceId, text) {
  *  30s, and a cold synthesis (model waking from sleep) runs longer than that. */
 async function previewVoice(voiceId, text, stream) {
   if ($busy.get()) return
-  if (stream) return previewVoiceStream(voiceId, text)  // manages busy/phase itself
+  // Streaming needs Web Audio; without it, fall through to the plain WAV path.
+  const canStream = stream && typeof window !== 'undefined'
+    && Boolean(window.AudioContext || window.webkitAudioContext)
+  if (canStream) return previewVoiceStream(voiceId, text)  // manages busy/phase itself
   $busy.set(true)
   $phase.set('synth')
   $elapsed.set(0)
@@ -675,19 +706,20 @@ function VoiceDialog({ onClose }) {
               placeholder: t('previewTextPlaceholder'),
               onChange: setPreviewText
             }),
-            jsx('button', {
-              type: 'button',
+            // Small mode option (the user's mental model: "an option to
+            // pick"): 串流 = play while generating, WAV = full clip first.
+            // This is a SELECTOR, not an action — ▶ Play starts the audio.
+            jsx('select', {
+              value: (streamOn && backendApi >= 3) ? 'stream' : 'wav',
               title: backendApi < 3 ? t('streamStaleTip') : t('streamTip'),
               disabled: backendApi < 3,
-              onClick: () => setStreamOn(!streamOn),
-              className: cn(
-                'rounded-md border px-1.5 py-1 text-xs transition-colors',
-                streamOn
-                  ? 'border-(--ui-accent) text-(--ui-accent)'
-                  : 'border-(--ui-stroke-secondary) text-(--ui-text-tertiary)',
-                backendApi < 3 && 'cursor-not-allowed opacity-50'
-              ),
-              children: '⇉ ' + t('streamToggle')
+              'aria-label': t('streamToggle'),
+              onChange: (e) => setStreamOn(e.target.value === 'stream'),
+              className: 'rounded-md border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-1 text-xs outline-none focus:border-(--ui-accent) disabled:cursor-not-allowed disabled:opacity-50',
+              children: [
+                jsx('option', { value: 'stream', children: t('streamOptStream') }),
+                jsx('option', { value: 'wav', children: 'WAV' })
+              ]
             }),
             jsx(Button, {
               kind: 'accent',
@@ -979,6 +1011,7 @@ export default {
       streamToggle: '串流',
       streamTip: '串流試聽:語音邊生成邊播,開聲更快',
       streamStaleTip: '串流需要較新後端 — 插件 off→on 重載',
+      streamOptStream: '串流',
     }
 
     ctx.i18n.register({
@@ -1051,6 +1084,7 @@ export default {
         streamToggle: 'Stream',
         streamTip: 'Stream preview: playback starts while still generating',
         streamStaleTip: 'Streaming needs a newer backend — toggle the plugin off→on',
+        streamOptStream: 'Stream',
       },
       zh: zhTW,
       'zh-TW': zhTW
