@@ -1,11 +1,10 @@
 """Fish Audio cloud import routes: GET /cloud_model, POST /cloud_import.
 
-Flow parity with the legacy Get-FishVoice.ps1 convention: GET
-https://api.fish.audio/model/<id> with a Bearer key, then download sample
-audio from the signed HTTPS URLs WITHOUT the API token, verify magic bytes,
-and write the standard voice-folder layout (reference.mp3/txt first,
-sample-NN afterwards, sanitized metadata). Signed URLs and the API key never
-leave the server side / never hit the logs.
+Fetch public Fish Audio voice metadata anonymously, then download generated
+preview audio from the returned signed HTTPS URLs. Verify magic bytes and
+write the standard voice-folder layout (reference audio/transcript first,
+sample-NN afterwards, sanitized metadata). Signed URLs stay server-side
+and are never logged or persisted.
 """
 
 from __future__ import annotations
@@ -27,39 +26,17 @@ _CLOUD_MAX_SAMPLES = 8
 _CLOUD_DEADLINE_S = 25.0  # stay under the 30s desktop bridge RPC cap
 
 
-def _fish_api_key() -> str:
-    """FISH_API_KEY from the process env, else parsed from the Hermes .env.
-
-    User rule: keys live in .env, never in config.yaml, never logged."""
-    key = os.environ.get("FISH_API_KEY", "").strip()
-    if key:
-        return key
-    hermes_home = os.environ.get("HERMES_HOME", "").strip() or os.path.expanduser("~/.hermes")
-    env_path = os.path.join(hermes_home, ".env")
-    try:
-        with open(env_path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if line.startswith("FISH_API_KEY="):
-                    return line.split("=", 1)[1].strip().strip('"').strip("'")
-    except OSError:
-        pass
-    return ""
-
-
-def _cloud_fetch_model(vid: str, api_key: str, timeout: float = 10.0) -> dict:
-    req = urllib.request.Request(
-        _FISH_MODEL_URL.format(id=vid),
-        headers={"Authorization": "***" + api_key})
+def _cloud_fetch_model(vid: str, timeout: float = 10.0) -> dict:
+    req = urllib.request.Request(_FISH_MODEL_URL.format(id=vid))
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def _cloud_model_errors(exc: Exception) -> dict:
     if isinstance(exc, urllib.error.HTTPError):
-        if exc.code == 401:
-            return {"ok": False, "kind": "auth",
-                    "message": "Fish Audio rejected the API key (401) — check FISH_API_KEY"}
+        if exc.code in (401, 403):
+            return {"ok": False, "kind": "access",
+                    "message": f"Fish Audio voice is not publicly accessible (HTTP {exc.code})"}
         return {"ok": False, "kind": "api", "message": f"api.fish.audio HTTP {exc.code}"}
     return {"ok": False, "kind": "network",
             "message": f"cannot reach api.fish.audio: {getattr(exc, 'reason', exc)}"}
@@ -139,18 +116,16 @@ def setup(router, C) -> None:
         vid = (id or "").strip().lower()
         if not _CLOUD_ID_RE.match(vid):
             return {"ok": False, "kind": "validation", "message": "id: 32 hex chars required"}
-        api_key = _fish_api_key()
-        if not api_key:
-            return {"ok": False, "kind": "no_key",
-                    "message": "FISH_API_KEY not found (process env or Hermes .env)"}
         try:
-            voice = _cloud_fetch_model(vid, api_key)
+            voice = _cloud_fetch_model(vid)
         except Exception as exc:
             return _cloud_model_errors(exc)
         if voice.get("_id") != vid or voice.get("type") != "tts":
             return {"ok": False, "kind": "api", "message": "unexpected voice metadata"}
         if voice.get("dmca_taken_down"):
             return {"ok": False, "kind": "takedown", "message": "this voice has been taken down"}
+        if voice.get("visibility") != "public":
+            return {"ok": False, "kind": "access", "message": "only public voices can be imported"}
         return {"ok": True, "voice": _cloud_sanitize_voice(vid, voice)}
 
     @router.post("/cloud_import")
@@ -164,18 +139,16 @@ def setup(router, C) -> None:
             return {"ok": False, "kind": "validation", "message": "id: 32 hex chars required"}
         first_only = bool(payload.get("first_only", True))
         select = bool(payload.get("select"))
-        api_key = _fish_api_key()
-        if not api_key:
-            return {"ok": False, "kind": "no_key",
-                    "message": "FISH_API_KEY not found (process env or Hermes .env)"}
         try:
-            voice = _cloud_fetch_model(vid, api_key)
+            voice = _cloud_fetch_model(vid)
         except Exception as exc:
             return _cloud_model_errors(exc)
         if voice.get("_id") != vid or voice.get("type") != "tts":
             return {"ok": False, "kind": "api", "message": "unexpected voice metadata"}
         if voice.get("dmca_taken_down"):
             return {"ok": False, "kind": "takedown", "message": "this voice has been taken down"}
+        if voice.get("visibility") != "public":
+            return {"ok": False, "kind": "access", "message": "only public voices can be imported"}
 
         root = C._clone_root()
         vdir = os.path.join(root, vid)

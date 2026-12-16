@@ -1,0 +1,155 @@
+"""Regression tests for public Fish Audio imports (no network or Hermes needed)."""
+
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import urllib.error
+
+from dashboard import d3_cloud
+
+
+VOICE_ID = "a" * 32
+MODEL_URL = f"https://api.fish.audio/model/{VOICE_ID}"
+SAMPLE_URL = "https://example.invalid/sample.mp3?signature=temporary-test-value"
+SAMPLE_AUDIO = b"ID3" + b"test audio"
+
+
+class Router:
+    def __init__(self):
+        self.routes = {}
+
+    def _register(self, method, path):
+        def decorator(handler):
+            self.routes[method, path] = handler
+            return handler
+        return decorator
+
+    def get(self, path):
+        return self._register("GET", path)
+
+    def post(self, path):
+        return self._register("POST", path)
+
+
+class Common:
+    def __init__(self, root):
+        self.root = root
+
+    def _clone_root(self):
+        return self.root
+
+
+class PublicCloudImportTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        router = Router()
+        d3_cloud.setup(router, Common(str(self.root)))
+        self.lookup = router.routes["GET", "/cloud_model"]
+        self.import_voice = router.routes["POST", "/cloud_import"]
+        self.voice = {
+            "_id": VOICE_ID,
+            "type": "tts",
+            "title": "測試聲音",
+            "visibility": "public",
+            "dmca_taken_down": False,
+            "samples": [{"title": "Preview", "text": "你好", "audio": SAMPLE_URL}],
+        }
+        self.urls = []
+        # Even a previously configured Fish API key must not be sent.
+        env = patch.dict(os.environ, {"FISH_API_KEY": "unused-test-token"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def respond(self, request, timeout):
+        self.assertIsNone(request.get_header("Authorization"))
+        url = request.full_url
+        self.urls.append(url)
+        if url == MODEL_URL:
+            return io.BytesIO(json.dumps(self.voice, ensure_ascii=False).encode("utf-8"))
+        if url == SAMPLE_URL:
+            return io.BytesIO(SAMPLE_AUDIO)
+        self.fail(f"Unexpected request: {url}")
+
+    def test_anonymous_lookup_decodes_utf8_and_hides_signed_url(self):
+        with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
+            result = self.lookup(VOICE_ID)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["voice"]["title"], "測試聲音")
+        self.assertTrue(result["voice"]["samples"][0]["audio_available"])
+        self.assertNotIn("signature", json.dumps(result))
+        self.assertEqual(self.urls, [MODEL_URL])
+
+    def test_anonymous_import_saves_audio_transcript_and_safe_metadata(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
+                result = self.import_voice({"id": VOICE_ID})
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.urls, [MODEL_URL, SAMPLE_URL])
+        folder = self.root / VOICE_ID
+        self.assertEqual((folder / "reference.mp3").read_bytes(), SAMPLE_AUDIO)
+        self.assertEqual((folder / "reference.txt").read_text(encoding="utf-8-sig"), "你好")
+        metadata = json.loads((folder / "model.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(metadata["title"], "測試聲音")
+        self.assertNotIn("signature", json.dumps(metadata))
+        self.assertNotIn("signature", (folder / "description.txt").read_text(encoding="utf-8-sig"))
+
+    def test_existing_voice_is_not_overwritten(self):
+        folder = self.root / VOICE_ID
+        folder.mkdir()
+        original = folder / "reference.mp3"
+        original.write_bytes(b"original")
+        with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
+            result = self.import_voice({"id": VOICE_ID})
+        self.assertTrue(result["already_exists"])
+        self.assertEqual(original.read_bytes(), b"original")
+        self.assertEqual(self.urls, [MODEL_URL])
+
+    def test_nonpublic_voice_is_not_lookupable_or_imported(self):
+        self.voice["visibility"] = "private"
+        with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
+            self.assertEqual(self.lookup(VOICE_ID)["kind"], "access")
+            self.assertEqual(self.import_voice({"id": VOICE_ID})["kind"], "access")
+        self.assertEqual(self.urls, [MODEL_URL, MODEL_URL])
+        self.assertFalse((self.root / VOICE_ID).exists())
+
+    def test_takedown_voice_is_not_imported(self):
+        self.voice["dmca_taken_down"] = True
+        with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
+            self.assertEqual(self.lookup(VOICE_ID)["kind"], "takedown")
+            self.assertEqual(self.import_voice({"id": VOICE_ID})["kind"], "takedown")
+        self.assertFalse((self.root / VOICE_ID).exists())
+
+    def test_unauthorized_and_forbidden_do_not_request_api_key(self):
+        for code in (401, 403):
+            with self.subTest(code=code):
+                error = urllib.error.HTTPError(MODEL_URL, code, "Denied", {}, None)
+                with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=error):
+                    for result in (self.lookup(VOICE_ID), self.import_voice({"id": VOICE_ID})):
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(result["kind"], "access")
+                        self.assertNotIn("key", result["message"].lower())
+
+    def test_invalid_id_never_calls_network(self):
+        with patch.object(d3_cloud.urllib.request, "urlopen") as opener:
+            self.assertEqual(self.lookup("invalid")["kind"], "validation")
+            self.assertEqual(self.import_voice({"id": "invalid"})["kind"], "validation")
+        opener.assert_not_called()
+
+    def test_invalid_audio_does_not_leave_new_voice_folder(self):
+        with patch.object(
+            d3_cloud.urllib.request, "urlopen",
+            side_effect=[io.BytesIO(json.dumps(self.voice).encode()), io.BytesIO(b"not audio")],
+        ):
+            result = self.import_voice({"id": VOICE_ID})
+        self.assertEqual(result["kind"], "download")
+        self.assertFalse((self.root / VOICE_ID).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
