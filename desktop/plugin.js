@@ -22,11 +22,6 @@ import {
   host,
   PALETTE_AREA,
   queryClient,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
   Tip,
   useMutation,
   usePluginI18n,
@@ -474,17 +469,17 @@ function VoiceDialog({ onClose }) {
               },
               children: t('testButton')
             }),
-            jsx('div', { className: 'min-w-0 flex-1', children:
-              jsxs(Select, {
-                value: nd.model,
-                onValueChange: (v) => setNodeDraft({ ...nd, model: v }),
-                children: [
-                  jsx(SelectTrigger, { 'aria-label': t('modelLabel'), children: jsx(SelectValue, {}) }),
-                  jsx(SelectContent, { children: options.map((m) =>
-                    jsx(SelectItem, { value: m.id, children: m.status ? `${m.id} · ${m.status}` : m.id }, m.id)
-                  ) })
-                ]
-              })
+            // Native select styled exactly like TextInput: the SDK SelectTrigger
+            // carries its own (taller) sizing classes that can't be reliably
+            // overridden, so the row controls now share one look/height.
+            jsx('select', {
+              value: nd.model,
+              'aria-label': t('modelLabel'),
+              onChange: (e) => setNodeDraft({ ...nd, model: e.target.value }),
+              className: 'min-w-0 flex-1 rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)',
+              children: options.map((m) =>
+                jsx('option', { value: m.id, children: m.status ? `${m.id} · ${m.status}` : m.id }, m.id)
+              )
             })
           ] }),
           jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t('modelHint') })
