@@ -2,13 +2,15 @@
 
 Fetch public Fish Audio voice metadata anonymously, then download generated
 preview audio from the returned signed HTTPS URLs. Verify magic bytes and
-write the standard voice-folder layout (reference audio/transcript first,
+require explicit rights acknowledgement before import, and write the standard
+voice-folder layout (reference audio/transcript first,
 sample-NN afterwards, sanitized metadata). Signed URLs stay server-side
 and are never logged or persisted.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -71,6 +73,10 @@ def _cloud_write_metadata(vdir: str, vid: str, voice: dict) -> None:
         "tags": info["tags"], "languages": info["languages"],
         "visibility": info["visibility"], "licensed": info["licensed"],
         "source": voice.get("source"), "author": author,
+        "source_platform": "fish.audio",
+        "license": "unknown",
+        "rights_acknowledged": True,
+        "imported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "train_mode": voice.get("train_mode"), "state": info["state"],
         "created_at": voice.get("created_at"), "updated_at": voice.get("updated_at"),
         "url": info["url"],
@@ -91,6 +97,9 @@ def _cloud_write_metadata(vdir: str, vid: str, voice: dict) -> None:
         f"Languages: {', '.join(info['languages'])}",
         f"Visibility: {info['visibility']}",
         f"Licensed flag: {info['licensed']}",
+        f"Off-platform license: {model['license']}",
+        f"Imported at: {model['imported_at']}",
+        "Rights acknowledged by user: yes (not independently verified)",
         f"Source: {voice.get('source')}",
         f"Training mode: {voice.get('train_mode')}",
         f"State: {info['state']}",
@@ -137,6 +146,9 @@ def setup(router, C) -> None:
         vid = str(payload.get("id") or "").strip().lower()
         if not _CLOUD_ID_RE.match(vid):
             return {"ok": False, "kind": "validation", "message": "id: 32 hex chars required"}
+        if payload.get("rights_acknowledged") is not True:
+            return {"ok": False, "kind": "rights",
+                    "message": "Confirm that you have the necessary rights and permissions before importing."}
         first_only = bool(payload.get("first_only", True))
         select = bool(payload.get("select"))
         try:

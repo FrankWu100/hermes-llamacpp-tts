@@ -18,7 +18,7 @@ No API key or account login is required for the default local setup or publicly 
 - Streaming audio previews that start playing before synthesis finishes, with WAV mode and automatic fallback when streaming is unsupported.
 - Local voice library, synthesized previews, and original reference audio playback.
 - Create reference voices using your own audio clips.
-- Look up public Fish Audio voices by ID and import their preview audio and transcripts without an API key.
+- Look up public Fish Audio voices by ID or URL and import their preview audio and transcripts after confirming usage rights. No API key is currently needed for publicly accessible samples.
 
 ## Requirements
 
@@ -95,9 +95,13 @@ Each local voice is stored in its own directory:
 - `reference.txt`: matching transcript.
 - `model.json`: voice metadata, including title, description, and tags.
 
-To import a public voice, find its ID in the [Fish Audio Voice Library](https://fish.audio/app/voice-library/), enter it in the desktop dialog, look up its details, and select Download. The plugin fetches public metadata and downloads the preview sample using the returned temporary audio URL. Existing local voice directories are never overwritten.
+To import a public voice, use **Browse voices** to open the [Fish Audio Voice Library](https://fish.audio/app/voice-library/), paste its ID or voice page URL, and select **Look up**. Confirm that you have the necessary rights and permissions, then select **Import voice**. The plugin fetches public metadata and downloads the existing preview sample from the returned media URL. Existing local voice directories are never overwritten.
 
-Fish Audio samples are generated previews, not original training recordings. Public availability is not a voice cloning license; only import and use voices you have permission to use.
+Imported voices record their source, the import time, and the user's rights acknowledgement in `model.json`. The off-platform license is recorded as unknown; acknowledgement is not independent verification of permission.
+
+### Disclaimer & Responsible Use
+
+This is an independent, unofficial project and is not affiliated with Fish Audio. Fish Audio samples are generated previews, not original training recordings. Public availability does not imply permission for voice cloning, off-platform reuse, or redistribution. Only import and use voices you have the necessary rights and permissions to use. Users are responsible for complying with applicable laws and third-party terms, including the [Fish Audio Terms of Use](https://fish.audio/terms/).
 
 ## API Compatibility
 

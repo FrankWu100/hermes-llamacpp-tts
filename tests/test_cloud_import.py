@@ -1,5 +1,6 @@
 """Regression tests for public Fish Audio imports (no network or Hermes needed)."""
 
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -58,6 +59,8 @@ class PublicCloudImportTests(unittest.TestCase):
             "title": "測試聲音",
             "visibility": "public",
             "dmca_taken_down": False,
+            "source": "web_preflight",
+            "licensed": True,
             "samples": [{"title": "Preview", "text": "你好", "audio": SAMPLE_URL}],
         }
         self.urls = []
@@ -88,7 +91,7 @@ class PublicCloudImportTests(unittest.TestCase):
     def test_anonymous_import_saves_audio_transcript_and_safe_metadata(self):
         with patch.dict(os.environ, {}, clear=True):
             with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
-                result = self.import_voice({"id": VOICE_ID})
+                result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
         self.assertTrue(result["ok"])
         self.assertEqual(self.urls, [MODEL_URL, SAMPLE_URL])
         folder = self.root / VOICE_ID
@@ -96,25 +99,48 @@ class PublicCloudImportTests(unittest.TestCase):
         self.assertEqual((folder / "reference.txt").read_text(encoding="utf-8-sig"), "你好")
         metadata = json.loads((folder / "model.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(metadata["title"], "測試聲音")
+        self.assertEqual(metadata["source"], "web_preflight")
+        self.assertEqual(metadata["source_platform"], "fish.audio")
+        self.assertIs(metadata["licensed"], True)
+        self.assertEqual(metadata["license"], "unknown")
+        self.assertIs(metadata["rights_acknowledged"], True)
+        imported_at = datetime.fromisoformat(metadata["imported_at"])
+        self.assertEqual(imported_at.utcoffset(), timezone.utc.utcoffset(None))
+        self.assertLess(abs((datetime.now(timezone.utc) - imported_at).total_seconds()), 60)
+        self.assertIn("not independently verified", (folder / "description.txt").read_text(encoding="utf-8-sig"))
         self.assertNotIn("signature", json.dumps(metadata))
         self.assertNotIn("signature", (folder / "description.txt").read_text(encoding="utf-8-sig"))
+
+    def test_import_requires_explicit_boolean_acknowledgement_before_network_or_disk(self):
+        with patch.object(d3_cloud.urllib.request, "urlopen") as opener:
+            for extra in ({}, {"rights_acknowledged": False}, {"rights_acknowledged": None},
+                          {"rights_acknowledged": "true"}, {"rights_acknowledged": 1}):
+                with self.subTest(extra=extra):
+                    result = self.import_voice({"id": VOICE_ID, **extra})
+                    self.assertFalse(result["ok"])
+                    self.assertEqual(result["kind"], "rights")
+            opener.assert_not_called()
+        self.assertFalse((self.root / VOICE_ID).exists())
 
     def test_existing_voice_is_not_overwritten(self):
         folder = self.root / VOICE_ID
         folder.mkdir()
         original = folder / "reference.mp3"
         original.write_bytes(b"original")
+        original_metadata = folder / "model.json"
+        original_metadata.write_text('{"id":"original"}', encoding="utf-8")
         with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
-            result = self.import_voice({"id": VOICE_ID})
+            result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
         self.assertTrue(result["already_exists"])
         self.assertEqual(original.read_bytes(), b"original")
+        self.assertEqual(original_metadata.read_text(encoding="utf-8"), '{"id":"original"}')
         self.assertEqual(self.urls, [MODEL_URL])
 
     def test_nonpublic_voice_is_not_lookupable_or_imported(self):
         self.voice["visibility"] = "private"
         with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
             self.assertEqual(self.lookup(VOICE_ID)["kind"], "access")
-            self.assertEqual(self.import_voice({"id": VOICE_ID})["kind"], "access")
+            self.assertEqual(self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})["kind"], "access")
         self.assertEqual(self.urls, [MODEL_URL, MODEL_URL])
         self.assertFalse((self.root / VOICE_ID).exists())
 
@@ -122,7 +148,7 @@ class PublicCloudImportTests(unittest.TestCase):
         self.voice["dmca_taken_down"] = True
         with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
             self.assertEqual(self.lookup(VOICE_ID)["kind"], "takedown")
-            self.assertEqual(self.import_voice({"id": VOICE_ID})["kind"], "takedown")
+            self.assertEqual(self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})["kind"], "takedown")
         self.assertFalse((self.root / VOICE_ID).exists())
 
     def test_unauthorized_and_forbidden_do_not_request_api_key(self):
@@ -130,7 +156,7 @@ class PublicCloudImportTests(unittest.TestCase):
             with self.subTest(code=code):
                 error = urllib.error.HTTPError(MODEL_URL, code, "Denied", {}, None)
                 with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=error):
-                    for result in (self.lookup(VOICE_ID), self.import_voice({"id": VOICE_ID})):
+                    for result in (self.lookup(VOICE_ID), self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})):
                         self.assertFalse(result["ok"])
                         self.assertEqual(result["kind"], "access")
                         self.assertNotIn("key", result["message"].lower())
@@ -146,7 +172,7 @@ class PublicCloudImportTests(unittest.TestCase):
             d3_cloud.urllib.request, "urlopen",
             side_effect=[io.BytesIO(json.dumps(self.voice).encode()), io.BytesIO(b"not audio")],
         ):
-            result = self.import_voice({"id": VOICE_ID})
+            result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
         self.assertEqual(result["kind"], "download")
         self.assertFalse((self.root / VOICE_ID).exists())
 

@@ -56,6 +56,11 @@ const RPC_TIMEOUT_MS = 35000
  *  plugin toggle — when the running gateway is older the dialog warns
  *  instead of mystery-404ing on newer features. */
 const BACKEND_API_MIN = 2
+// Older backends accepted imports without a rights acknowledgement.
+const CLOUD_IMPORT_API_MIN = 4
+
+const FISH_VOICE_LIBRARY = 'https://fish.audio/app/voice-library/'
+const FISH_TERMS = 'https://fish.audio/terms/'
 
 /** Visible scrollbars for plugin scroll boxes: inject a scoped rule once
  *  (idempotent) — the app's generated CSS gives runtime plugin markup no
@@ -366,13 +371,58 @@ function Dot({ ok }) {
   })
 }
 
-function TextInput({ value, onChange, placeholder, type }) {
+function TextInput({ value, onChange, placeholder, type, disabled }) {
   return jsx('input', {
     type: type || 'text',
     value,
     placeholder: placeholder || null,
+    disabled,
     onChange: (e) => onChange(e.target.value),
     className: 'min-w-0 flex-1 rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
+  })
+}
+
+// Fish Audio IDs or official voice page URLs (including localized URLs).
+// Only the validated ID ever reaches the backend.
+function parseFishVoiceId(value) {
+  const trimmed = value.trim()
+  if (/^[a-f0-9]{32}$/i.test(trimmed)) return trimmed.toLowerCase()
+  try {
+    const url = new URL(trimmed)
+    if (url.protocol !== 'https:' || !['fish.audio', 'www.fish.audio'].includes(url.hostname)
+      || url.username || url.password || url.port) return null
+    const match = url.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?m\/([a-f0-9]{32})\/?$/i)
+    return match ? match[1].toLowerCase() : null
+  } catch { return null }
+}
+
+async function openFishLink(url, t) {
+  // Current SDK opens the user's default browser; older Desktop builds may
+  // lack the OS bridge. In that case copy the URL or display it.
+  try {
+    if (await CTX.os?.openExternal?.(url)) return
+  } catch { /* clipboard fallback */ }
+  try {
+    if (await CTX.os?.writeClipboard?.(url)) {
+      host.notify({ kind: 'info', message: t('linkCopied') })
+      return
+    }
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url)
+      host.notify({ kind: 'info', message: t('linkCopied') })
+      return
+    }
+  } catch { /* display URL fallback */ }
+  host.notify({ kind: 'info', message: url })
+}
+
+function FishLink({ url, t, children }) {
+  return jsx('button', {
+    type: 'button',
+    className: 'cursor-pointer border-0 bg-transparent p-0 text-xs text-(--ui-accent) underline',
+    title: url,
+    onClick: () => openFishLink(url, t),
+    children
   })
 }
 
@@ -504,15 +554,18 @@ function VoiceDialog({ onClose }) {
 
   const [cloudId, setCloudId] = useState('')
   const [cloudInfo, setCloudInfo] = useState(null)
+  const [cloudRights, setCloudRights] = useState(false)
+  const parsedCloudId = parseFishVoiceId(cloudId)
+  // Never show an earlier lookup or reuse its acknowledgement for another ID.
+  const cloudResult = cloudInfo?.id === parsedCloudId ? cloudInfo : null
 
   const cloudM = useMutation({
-    mutationFn: async () => {
-      const id = cloudId.trim().toLowerCase()
-      if (!/^[a-f0-9]{32}$/.test(id)) throw new Error(t('cloudNeedId'))
+    mutationFn: async (id) => {
+      if (!id) throw new Error(t('cloudNeedId'))
       return CTX.rest('/cloud_model?id=' + encodeURIComponent(id))
     },
-    onSuccess: (res) => {
-      if (res && res.ok) {
+    onSuccess: (res, id) => {
+      if (res && res.ok && res.voice?.id === id) {
         setCloudInfo(res.voice)
       } else {
         setCloudInfo(null)
@@ -523,14 +576,18 @@ function VoiceDialog({ onClose }) {
   })
 
   const cloudImportM = useMutation({
-    mutationFn: () => CTX.rest('/cloud_import', {
-      method: 'POST',
-      body: { id: cloudId.trim().toLowerCase(), first_only: true, select: false }
-    }),
+    mutationFn: ({ id, rightsAcknowledged }) => {
+      if (rightsAcknowledged !== true) throw new Error(t('cloudRightsConfirm'))
+      return CTX.rest('/cloud_import', {
+        method: 'POST',
+        body: { id, first_only: true, select: false, rights_acknowledged: true }
+      })
+    },
     onSuccess: (res) => {
       if (res && res.ok) {
         host.notify({ kind: 'info', message: res.already_exists ? t('cloudExists') : `${t('cloudDone')}: ${res.voice.title}` })
         setCloudInfo(null)
+        setCloudRights(false)
         queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
         queryClient.invalidateQueries({ queryKey: ['d3-status'] })
       } else {
@@ -576,6 +633,7 @@ function VoiceDialog({ onClose }) {
   // hint instead of mystery 404s (e.g. the ♪ sample button).
   const backendApi = Number((status || {}).api || 0)
   const backendStale = backendApi < BACKEND_API_MIN
+  const cloudBackendStale = backendApi < CLOUD_IMPORT_API_MIN
   const selected = voices.selected || {}
   const online = modelsData ? Boolean(modelsData.online) : Boolean(router && router.online)
   const nd = nodeDraft || { base_url: settings.base_url || '', model: settings.model || '' }
@@ -786,68 +844,75 @@ function VoiceDialog({ onClose }) {
           ] }) : null
         ] }),
 
-        // ---- cloud: fetch a reference voice from Fish Audio
+        // ---- cloud: import a reference voice from Fish Audio
         jsxs('div', { className: 'flex flex-col gap-1.5', children: [
-          jsx(SectionTitle, { children: t('cloudHeading') }),
+          jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+            jsx(SectionTitle, { children: t('cloudHeading') }),
+            jsx(FishLink, { url: FISH_VOICE_LIBRARY, t, children: t('cloudBrowse') + ' ↗' })
+          ] }),
           jsxs('div', { className: 'flex items-center gap-1.5', children: [
             jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('cloudIdLabel') }),
             jsx(TextInput, {
               value: cloudId,
               placeholder: t('cloudIdPlaceholder'),
-              onChange: (v) => { setCloudId(v); setCloudInfo(null) }
+              disabled: cloudM.isPending || cloudImportM.isPending,
+              onChange: (v) => { setCloudId(v); setCloudInfo(null); setCloudRights(false) }
             }),
             jsx(Button, {
-              disabled: cloudM.isPending,
-              onClick: () => cloudM.mutate(),
+              disabled: cloudM.isPending || cloudImportM.isPending,
+              onClick: () => {
+                setCloudRights(false)
+                setCloudInfo(null)
+                cloudM.mutate(parsedCloudId)
+              },
               children: cloudM.isPending ? '…' : t('cloudFetch')
             })
           ] }),
-          cloudInfo ? jsxs('div', { className: 'flex flex-col gap-1 rounded-md border border-(--ui-stroke-secondary) p-2', children: [
+          jsxs('div', { className: 'text-xs text-(--ui-text-tertiary)', children: [
+            t('cloudHint'), ' ',
+            jsx(FishLink, { url: FISH_TERMS, t, children: t('cloudPolicy') + ' ↗' })
+          ] }),
+          cloudBackendStale ? jsx('div', {
+            className: 'text-xs text-(--ui-text-tertiary)',
+            children: t('cloudBackendStale')
+          }) : null,
+          cloudResult ? jsxs('div', { className: 'flex flex-col gap-2 rounded-md border border-(--ui-stroke-secondary) p-2', children: [
             jsxs('div', { className: 'text-xs font-medium', children: [
-              cloudInfo.title,
-              cloudInfo.author ? ` — ${cloudInfo.author}` : ''
+              cloudResult.title,
+              cloudResult.author ? ` — ${cloudResult.author}` : ''
             ] }),
             jsx('div', {
               className: 'text-[0.625rem] text-(--ui-text-tertiary)',
-              children: `${(cloudInfo.samples || []).filter((s) => s.audio_available).length} ${t('cloudSamples')}`
+              children: `${(cloudResult.samples || []).filter((s) => s.audio_available).length} ${t('cloudSamples')}`
             }),
-            (cloudInfo.samples || [])[0] && (cloudInfo.samples || [])[0].text
-              ? jsx('div', {
-                  className: 'line-clamp-2 text-[0.625rem] text-(--ui-text-quaternary)',
-                  children: cloudInfo.samples[0].text
-                })
-              : null,
+            (cloudResult.samples || [])[0]?.text ? jsx('div', {
+              className: 'line-clamp-2 text-[0.625rem] text-(--ui-text-quaternary)',
+              children: cloudResult.samples[0].text
+            }) : null,
+            jsx('div', { className: 'border-t border-(--ui-stroke-secondary) pt-2 text-xs text-(--ui-text-tertiary)', children: t('cloudRightsHint') }),
+            jsxs('label', { className: 'flex items-start gap-1.5 text-xs', children: [
+              jsx('input', {
+                type: 'checkbox',
+                className: 'mt-0.5 shrink-0',
+                checked: cloudRights,
+                disabled: cloudBackendStale || cloudImportM.isPending || cloudM.isPending,
+                onChange: (e) => setCloudRights(e.target.checked)
+              }),
+              jsx('span', { children: t('cloudRightsConfirm') })
+            ] }),
             jsx('div', { className: 'flex justify-end', children: jsx(Button, {
               kind: 'accent',
-              disabled: cloudImportM.isPending || !(cloudInfo.samples || []).some((s) => s.audio_available),
-              onClick: () => cloudImportM.mutate(),
-              children: cloudImportM.isPending ? t('cloudDownloading') : t('cloudDownload')
-            }) })
-          ] }) : null,
-          jsxs('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: [
-            t('cloudHint'), ' ',
-            // Click = copy the URL (the renderer may not handle external
-            // navigation); the notify shows it either way so it's reachable.
-            jsx('span', {
-              className: 'cursor-pointer text-(--ui-accent) underline',
-              title: t('linkCopied'),
+              disabled: cloudBackendStale || cloudM.isPending || cloudImportM.isPending || !cloudRights
+                || !(cloudResult.samples || []).some((s) => s.audio_available),
               onClick: () => {
-                const url = 'https://fish.audio/app/voice-library/'
-                try {
-                  if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(url).then(
-                      () => host.notify({ kind: 'info', message: t('linkCopied') }),
-                      () => host.notify({ kind: 'info', message: url }))
-                  } else {
-                    host.notify({ kind: 'info', message: url })
-                  }
-                } catch (e) {
-                  host.notify({ kind: 'info', message: url })
+                if (!cloudBackendStale && cloudRights && !cloudM.isPending && !cloudImportM.isPending
+                  && (cloudResult.samples || []).some((s) => s.audio_available)) {
+                  cloudImportM.mutate({ id: cloudResult.id, rightsAcknowledged: cloudRights })
                 }
               },
-              children: 'https://fish.audio/app/voice-library/'
-            })
-          ] })
+              children: cloudImportM.isPending ? t('cloudDownloading') : t('cloudDownload')
+            }) })
+          ] }) : null
         ] }),
 
         // ---- synthesis parameters
@@ -996,18 +1061,23 @@ export default {
       cloneDone: '声音已建立',
       cloneNeedFile: '請先選擇音檔',
       cloneFileTooLarge: '音檔超過 8MB',
-      cloudHeading: '從雲端下載 (Fish Audio)',
+      cloudHeading: '從 Fish Audio 匯入',
+      cloudBrowse: '瀏覽聲音庫',
       cloudIdLabel: 'Voice ID',
-      cloudIdPlaceholder: '32 位 hex id…(fish.audio/m/<id>/ 或既有声音的 description.txt)',
+      cloudIdPlaceholder: '聲音 ID 或 Fish Audio 網址…',
       cloudFetch: '查詢',
-      cloudNeedId: '請輸入 32 位 hex 的 voice id',
+      cloudNeedId: '請輸入 32 位十六進位聲音 ID 或 Fish Audio 聲音網址',
       cloudSamples: '個可下載樣本',
-      cloudDownload: '下載 reference',
-      cloudDownloading: '下載中…',
-      cloudDone: '已從雲端下載',
-      cloudExists: '這個 id 之前已下載過 — 保留現有檔案',
-      cloudHint: '樣本是 Fish 生成的試聽音,存到插件自己的声音目錄。平台公開不代表可任意克隆使用,請尊重聲音授權。',
-      linkCopied: '已複製 — 貼到瀏覽器開啟声音庫',
+      cloudDownload: '匯入聲音',
+      cloudDownloading: '匯入中…',
+      cloudDone: '已匯入聲音',
+      cloudExists: '此 ID 已匯入 — 保留現有檔案',
+      cloudHint: '僅匯入您有權使用的聲音。',
+      cloudPolicy: '使用條款',
+      cloudRightsHint: '公開試聽樣本不代表允許聲音複製或站外使用。請遵守平台條款及相關法律。',
+      cloudRightsConfirm: '我確認已取得必要的權利與許可。',
+      cloudBackendStale: '匯入需要新版後端 — 請關閉再開啟插件以重載。',
+      linkCopied: '網址已複製 — 請貼到瀏覽器開啟',
       streamToggle: '串流',
       streamTip: '串流試聽:語音邊生成邊播,開聲更快',
       streamStaleTip: '串流需要較新後端 — 插件 off→on 重載',
@@ -1069,18 +1139,23 @@ export default {
         cloneDone: 'Voice created',
         cloneNeedFile: 'Pick an audio file first',
         cloneFileTooLarge: 'Audio file exceeds 8MB',
-        cloudHeading: 'Fetch from cloud (Fish Audio)',
+        cloudHeading: 'Import from Fish Audio',
+        cloudBrowse: 'Browse voices',
         cloudIdLabel: 'Voice ID',
-        cloudIdPlaceholder: "32-hex id… (fish.audio/m/<id>/ or an existing voice's description.txt)",
+        cloudIdPlaceholder: 'Voice ID or Fish Audio URL…',
         cloudFetch: 'Look up',
-        cloudNeedId: 'Enter a 32-hex voice id',
+        cloudNeedId: 'Enter a 32-hex voice ID or a Fish Audio voice URL',
         cloudSamples: 'downloadable samples',
-        cloudDownload: 'Download reference',
-        cloudDownloading: 'Downloading…',
-        cloudDone: 'Fetched from cloud',
-        cloudExists: 'Already downloaded before — existing files kept',
-        cloudHint: "Samples are Fish-generated previews, saved into the plugin's own voice storage; public visibility is not a cloning license — respect voice rights.",
-        linkCopied: 'Copied — paste in a browser to open the voice library',
+        cloudDownload: 'Import voice',
+        cloudDownloading: 'Importing…',
+        cloudDone: 'Voice imported',
+        cloudExists: 'Already imported — existing files kept',
+        cloudHint: 'Only import voices you are authorized to use.',
+        cloudPolicy: 'Usage policy',
+        cloudRightsHint: 'Public samples do not imply permission for voice cloning or off-platform reuse. Follow platform terms and applicable laws.',
+        cloudRightsConfirm: 'I confirm that I have the necessary rights and permissions.',
+        cloudBackendStale: 'Import requires the updated backend — toggle the plugin off and on to reload.',
+        linkCopied: 'URL copied — paste it into your browser',
         streamToggle: 'Stream',
         streamTip: 'Stream preview: playback starts while still generating',
         streamStaleTip: 'Streaming needs a newer backend — toggle the plugin off→on',
