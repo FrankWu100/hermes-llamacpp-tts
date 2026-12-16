@@ -53,6 +53,28 @@ const PREVIEW_DEADLINE_MS = 240000
  *  the button can't get stuck in the busy state forever. */
 const RPC_TIMEOUT_MS = 35000
 
+/** Backend /status API version this build requires. The desktop frontend
+ *  hot-reloads on save but the gateway only re-imports the backend on a
+ *  plugin toggle — when the running gateway is older the dialog warns
+ *  instead of mystery-404ing on newer features. */
+const BACKEND_API_MIN = 2
+
+/** Visible scrollbars for plugin scroll boxes: inject a scoped rule once
+ *  (idempotent) — the app's generated CSS gives runtime plugin markup no
+ *  webkit scrollbar styling, so overflow boxes look unscrollable. */
+function ensureScrollCss() {
+  try {
+    if (typeof document === 'undefined' || document.getElementById('d3-plugin-css')) return
+    const s = document.createElement('style')
+    s.id = 'd3-plugin-css'
+    s.textContent = '.d3-scroll::-webkit-scrollbar{width:8px;height:8px}'
+      + '.d3-scroll::-webkit-scrollbar-thumb{background:var(--ui-stroke-secondary,#888);border-radius:4px}'
+      + '.d3-scroll::-webkit-scrollbar-track{background:transparent}'
+    document.head.appendChild(s)
+  } catch (err) { /* cosmetic only */ }
+}
+ensureScrollCss()
+
 function withTimeout(promise, ms) {
   return Promise.race([
     promise,
@@ -223,21 +245,23 @@ function VoiceDialog({ onClose }) {
     }
   }, [settings, nodeDraft, paramsDraft])
 
-  const selectM = useMutation({
-    mutationFn: (id) => CTX.rest('/selected', { method: 'POST', body: { id } }),
-    onSuccess: (res) => {
-      if (res && res.ok) {
-        queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
-        queryClient.invalidateQueries({ queryKey: ['d3-status'] })
-      } else {
-        host.notify({ kind: 'error', message: (res && res.message) || 'select failed' })
-      }
-    },
-    onError: (err) => host.notify({ kind: 'error', message: String((err && err.message) || err) })
-  })
+  // Staged voice selection: clicking a row only marks it pending (◐); the
+  // footer Apply commits it together with the connection + parameter drafts
+  // — one save for everything.
+  const [pendingVoice, setPendingVoice] = useState(undefined)
 
-  const settingsM = useMutation({
-    mutationFn: (patch) => CTX.rest('/settings', { method: 'POST', body: patch }),
+  const applyAllM = useMutation({
+    // One save for everything: settings patch first, then the staged voice
+    // (if any). The payload is passed at call time so drafts can't go stale.
+    mutationFn: async (p) => {
+      const res = await CTX.rest('/settings', { method: 'POST', body: p.settings })
+      if (!res || !res.ok) return res
+      if (p.voice) {
+        const r2 = await CTX.rest('/selected', { method: 'POST', body: { id: p.voice } })
+        if (!r2 || !r2.ok) return r2
+      }
+      return res
+    },
     onSuccess: (res) => {
       if (res && res.ok) {
         // Seed the drafts from the authoritative response. Clearing them to
@@ -252,13 +276,14 @@ function VoiceDialog({ onClose }) {
           setNodeDraft(null)
           setParamsDraft(null)
         }
+        setPendingVoice(undefined)
         setProbeUrl(null)
         queryClient.invalidateQueries({ queryKey: ['d3-status'] })
         queryClient.invalidateQueries({ queryKey: ['d3-models'] })
         queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
-        host.notify({ kind: 'info', message: t('saved') })
+        host.notify({ kind: 'info', message: t('applyDone') })
       } else {
-        host.notify({ kind: 'error', message: (res && res.message) || 'save failed' })
+        host.notify({ kind: 'error', message: (res && res.message) || 'apply failed' })
       }
     },
     onError: (err) => host.notify({ kind: 'error', message: String((err && err.message) || err) })
@@ -297,6 +322,7 @@ function VoiceDialog({ onClose }) {
       if (res && res.ok) {
         host.notify({ kind: 'info', message: `${t('cloneDone')}: ${res.voice.title} (${res.duration_s}s)` })
         setCloneOpen(false)
+        setPendingVoice(undefined)  // a select-after clone changed the committed selection
         setCloneTitle(''); setCloneTranscript(''); setCloneDesc(''); setCloneFile(null)
         if (cloneFileRef.current) cloneFileRef.current.value = ''
         queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
@@ -377,6 +403,10 @@ function VoiceDialog({ onClose }) {
   }
 
   const router = status.router
+  // The frontend hot-reloads but the backend only re-imports on a plugin
+  // toggle; /status carries an API version so an older gateway surfaces a
+  // hint instead of mystery 404s (e.g. the ♪ sample button).
+  const backendStale = !(status && Number(status.api) >= BACKEND_API_MIN)
   const selected = voices.selected || {}
   const online = modelsData ? Boolean(modelsData.online) : Boolean(router && router.online)
   const nd = nodeDraft || { base_url: settings.base_url || '', model: settings.model || '' }
@@ -403,13 +433,17 @@ function VoiceDialog({ onClose }) {
         ] })
       ] }) }),
 
-      jsxs('div', { className: 'flex flex-col gap-4 p-1 text-sm', style: { maxHeight: '70vh', overflowY: 'auto' }, children: [
+      jsxs('div', { className: 'd3-scroll flex flex-col gap-3 p-1 text-sm', style: { maxHeight: '70vh', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
 
-        // ---- connection: API node + model
-        jsxs('div', { className: 'flex flex-col gap-2', children: [
+        backendStale ? jsx('div', {
+          className: 'rounded-md border border-(--ui-accent) px-2 py-1.5 text-xs text-(--ui-accent)',
+          children: t('backendStaleWarn')
+        }) : null,
+
+        // ---- connection: API node + model — one tidy row (Apply lives in the footer)
+        jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsx(SectionTitle, { children: t('connectionHeading') }),
           jsxs('div', { className: 'flex items-center gap-1.5', children: [
-            jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('nodeLabel') }),
             jsx(TextInput, {
               value: nd.base_url,
               placeholder: 'http://127.0.0.1:9932',
@@ -422,10 +456,7 @@ function VoiceDialog({ onClose }) {
                 queryClient.invalidateQueries({ queryKey: ['d3-models', nd.base_url] })
               },
               children: t('testButton')
-            })
-          ] }),
-          jsxs('div', { className: 'flex items-center gap-1.5', children: [
-            jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('modelLabel') }),
+            }),
             jsx('div', { className: 'min-w-0 flex-1', children:
               jsxs(Select, {
                 value: nd.model,
@@ -439,34 +470,30 @@ function VoiceDialog({ onClose }) {
               })
             })
           ] }),
-          jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t('modelHint') }),
-          jsx('div', { className: 'flex justify-end', children: jsx(Button, {
-            kind: 'accent',
-            disabled: settingsM.isPending,
-            onClick: () => settingsM.mutate({ base_url: nd.base_url, model: nd.model }),
-            children: settingsM.isPending ? '…' : t('save')
-          }) })
+          jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t('modelHint') })
         ] }),
 
         // ---- voices
         jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsx(SectionTitle, { children: t('voicesHeading') }),
-          jsxs('div', { className: 'rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '7rem', overflowY: 'auto' }, children: [
+          jsxs('div', { className: 'd3-scroll rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '11rem', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
             jsxs('div', {
               className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
-                selected.mode === 'none' ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)'),
-              onClick: () => selectM.mutate('none'),
+                (selected.mode === 'none' || pendingVoice === 'none') ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
+                pendingVoice === 'none' && 'ring-1 ring-(--ui-accent) ring-inset'),
+              onClick: () => setPendingVoice(pendingVoice === 'none' ? undefined : 'none'),
               children: [
-                jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.mode === 'none' ? '●' : '○' }),
+                jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.mode === 'none' ? '●' : (pendingVoice === 'none' ? '◐' : '○') }),
                 jsx('span', { className: 'min-w-0 flex-1 truncate', children: t('defaultVoice') })
               ]
             }),
             ...(voices.voices || []).map((v) => jsxs('div', {
               className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
-                v.current ? 'bg-(--chrome-action-hover) ring-1 ring-(--ui-accent) ring-inset' : 'hover:bg-(--chrome-action-hover)'),
-              onClick: () => selectM.mutate(v.id),
+                (v.current || pendingVoice === v.id) ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
+                pendingVoice === v.id && 'ring-1 ring-(--ui-accent) ring-inset'),
+              onClick: () => setPendingVoice(pendingVoice === v.id ? undefined : v.id),
               children: [
-                jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: v.current ? '●' : '○' }),
+                jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: v.current ? '●' : (pendingVoice === v.id ? '◐' : '○') }),
                 jsxs('div', { className: 'min-w-0 flex-1', children: [
                   jsx('div', { className: 'truncate font-medium', children: v.title || v.id }),
                   jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
@@ -482,9 +509,9 @@ function VoiceDialog({ onClose }) {
                 }),
                 jsx('button', {
                   type: 'button',
-                  title: t('previewSample'),
+                  title: backendStale ? t('backendStaleTip') : t('previewSample'),
                   className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
-                  disabled: busy || phase === 'playing',
+                  disabled: busy || phase === 'playing' || backendStale,
                   onClick: (e) => { e.stopPropagation(); playSample(v.id) },
                   children: '♪'
                 })
@@ -634,19 +661,26 @@ function VoiceDialog({ onClose }) {
               onChange: (e) => setParamsDraft({ ...pd, seed: Number(e.target.value) }),
               className: 'w-28 rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-0.5 text-xs outline-none focus:border-(--ui-accent)'
             })
-          ] }),
-          jsx('div', { className: 'flex justify-end', children: jsx(Button, {
-            kind: 'accent',
-            disabled: settingsM.isPending,
-            onClick: () => settingsM.mutate({
-              n_predict: pd.n_predict, seed: pd.seed, chunk_chars: pd.chunk_chars
-            }),
-            children: settingsM.isPending ? '…' : t('save')
-          }) })
+          ] })
         ] })
       ] }),
 
-      jsx(DialogFooter, { children: jsx(Button, { onClick: onClose, children: t('close') }) })
+      // One compact footer row: Apply (commits node+model+params+staged voice) · Close.
+      jsx(DialogFooter, { children: jsxs('div', { className: 'flex items-center justify-end gap-1.5', children: [
+        jsx(Button, {
+          kind: 'accent',
+          disabled: applyAllM.isPending,
+          onClick: () => applyAllM.mutate({
+            settings: {
+              base_url: nd.base_url, model: nd.model,
+              n_predict: pd.n_predict, seed: pd.seed, chunk_chars: pd.chunk_chars
+            },
+            voice: pendingVoice
+          }),
+          children: applyAllM.isPending ? '…' : t('applyButton')
+        }),
+        jsx(Button, { onClick: onClose, children: t('close') })
+      ] }) })
     ] })
   })
 }
@@ -714,6 +748,10 @@ export default {
       preview: '試聽這個聲音',
       previewTest: 'test — 用這個聲音合成試聽',
       previewSample: '原音 — 播放參考音檔 (sample)',
+      applyButton: '套用',
+      applyDone: '已套用',
+      backendStaleWarn: '後端是舊版本 — 到 Capabilities → Plugins 把 drama3-local 扳 off→on 重載後,原音(♪)等新功能才可用',
+      backendStaleTip: '後端未重載 — 請先把插件 off→on',
       previewButton: '試聽',
       synthesizing: '合成中',
       playing: '播放中',
@@ -778,6 +816,10 @@ export default {
         preview: 'Preview this voice',
         previewTest: 'Test — synthesize a preview with this voice',
         previewSample: 'Original — play the reference sample',
+        applyButton: 'Apply',
+        applyDone: 'Applied',
+        backendStaleWarn: 'Backend is an older build — toggle drama3-local off→on in Capabilities → Plugins to enable new features (♪ sample, etc.)',
+        backendStaleTip: 'Backend not reloaded — toggle the plugin off→on first',
         previewButton: 'Play',
         synthesizing: 'Generating',
         playing: 'playing',

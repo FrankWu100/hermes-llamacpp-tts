@@ -1,6 +1,14 @@
-"""/status — provider + router health + current selection + settings."""
+"""/status — provider + router health + current selection + settings.
+
+``api`` carries the backend API version: the desktop frontend hot-reloads on
+save while the gateway only re-imports the backend on a plugin toggle, so the
+dialog compares versions and warns instead of 404-ing on newer features.
+Bump API_VERSION whenever routes change.
+"""
 
 from __future__ import annotations
+
+API_VERSION = 2
 
 
 def setup(router, C) -> None:
@@ -11,6 +19,7 @@ def setup(router, C) -> None:
         settings = C._effective_settings()
         return {
             "ok": True,
+            "api": API_VERSION,
             "provider": provider,
             "provider_is_drama3": provider == C.PLUGIN_NAME,
             "router": C._probe_router(settings["base_url"], settings["model"]),
