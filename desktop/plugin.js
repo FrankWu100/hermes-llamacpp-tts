@@ -62,12 +62,12 @@ function withTimeout(promise, ms) {
 
 // ---------------------------------------------------------------- audio
 
-function playBase64(b64, onEnd) {
+function playBase64(b64, onEnd, mime) {
   try {
     const bin = atob(b64)
     const bytes = new Uint8Array(bin.length)
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }))
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime || 'audio/wav' }))
     const audio = new Audio(url)
     const done = () => {
       URL.revokeObjectURL(url)
@@ -120,6 +120,28 @@ async function previewVoice(voiceId, text) {
   } finally {
     $busy.set(false)
     if ($phase.get() !== 'playing') $phase.set('idle')
+  }
+}
+
+/** Play a voice's ORIGINAL reference clip (the ♪ row button) — plain playback,
+ *  no synthesis. Guarded by a module-level flag (not $busy) so the fetch
+ *  window doesn't flash the synthesizing spinner. */
+let sampleLoading = false
+async function playSample(voiceId) {
+  if (sampleLoading || $busy.get() || $phase.get() !== 'idle') return
+  sampleLoading = true
+  try {
+    const res = await withTimeout(CTX.rest(`/sample_voice?id=${encodeURIComponent(voiceId)}`), RPC_TIMEOUT_MS)
+    if (!res || !res.ok) {
+      host.notify({ kind: 'error', message: (res && res.message) || 'sample failed' })
+      return
+    }
+    $phase.set('playing')
+    playBase64(res.audio_b64, () => $phase.set('idle'), res.mime)
+  } catch (err) {
+    host.notify({ kind: 'error', message: String((err && err.message) || err) })
+  } finally {
+    sampleLoading = false
   }
 }
 
@@ -429,7 +451,7 @@ function VoiceDialog({ onClose }) {
         // ---- voices
         jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsx(SectionTitle, { children: t('voicesHeading') }),
-          jsxs('div', { className: 'max-h-36 overflow-y-auto rounded-md border border-(--ui-stroke-secondary)', children: [
+          jsxs('div', { className: 'rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '7rem', overflowY: 'auto' }, children: [
             jsxs('div', {
               className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                 selected.mode === 'none' ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)'),
@@ -442,18 +464,29 @@ function VoiceDialog({ onClose }) {
             ...(voices.voices || []).map((v) => jsxs('div', {
               className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                 v.current ? 'bg-(--chrome-action-hover) ring-1 ring-(--ui-accent) ring-inset' : 'hover:bg-(--chrome-action-hover)'),
-              title: v.description || v.id,
               onClick: () => selectM.mutate(v.id),
               children: [
                 jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: v.current ? '●' : '○' }),
-                jsx('span', { className: 'min-w-0 flex-1 truncate', children: v.title || v.id }),
+                jsxs('div', { className: 'min-w-0 flex-1', children: [
+                  jsx('div', { className: 'truncate font-medium', children: v.title || v.id }),
+                  jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
+                    children: v.description || v.id.slice(0, 16) })
+                ] }),
                 jsx('button', {
                   type: 'button',
-                  title: t('preview'),
+                  title: t('previewTest'),
                   className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
                   disabled: busy || phase === 'playing',
                   onClick: (e) => { e.stopPropagation(); previewVoice(v.id, previewText) },
                   children: '▶'
+                }),
+                jsx('button', {
+                  type: 'button',
+                  title: t('previewSample'),
+                  className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
+                  disabled: busy || phase === 'playing',
+                  onClick: (e) => { e.stopPropagation(); playSample(v.id) },
+                  children: '♪'
                 })
               ]
             }, v.id))
@@ -679,6 +712,8 @@ export default {
       defaultVoice: '預設聲音(無參考)',
       defaultVoiceShort: '預設',
       preview: '試聽這個聲音',
+      previewTest: 'test — 用這個聲音合成試聽',
+      previewSample: '原音 — 播放參考音檔 (sample)',
       previewButton: '試聽',
       synthesizing: '合成中',
       playing: '播放中',
@@ -741,6 +776,8 @@ export default {
         defaultVoice: 'Default voice (no reference)',
         defaultVoiceShort: 'default',
         preview: 'Preview this voice',
+        previewTest: 'Test — synthesize a preview with this voice',
+        previewSample: 'Original — play the reference sample',
         previewButton: 'Play',
         synthesizing: 'Generating',
         playing: 'playing',

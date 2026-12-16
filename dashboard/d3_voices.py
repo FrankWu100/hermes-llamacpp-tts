@@ -46,6 +46,31 @@ def setup(router, C) -> None:
         return {"ok": True, "voices": voices, "selected": selected,
                 "count": len(voices), "roots": C._voice_roots()}
 
+    @router.get("/sample_voice")
+    def get_sample_voice(id: str) -> dict:
+        """Serve the ORIGINAL reference clip of a voice (the ♪ row button) —
+        plain playback without synthesis. Size-capped; mime from extension."""
+        vid = (id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", vid):
+            return {"ok": False, "kind": "bad_request", "message": f"invalid voice id: {vid!r}"}
+        voice = next((v for v in C._scan_voices() if v["id"] == vid), None)
+        if voice is None:
+            return {"ok": False, "kind": "not_found", "message": f"voice '{vid}' not found"}
+        audio_path = voice.get("audio") or ""
+        if not audio_path or not os.path.isfile(audio_path):
+            return {"ok": False, "kind": "not_found", "message": "reference audio file missing"}
+        try:
+            with open(audio_path, "rb") as fh:
+                blob = fh.read()
+        except OSError as exc:
+            return {"ok": False, "kind": "io", "message": str(exc)[:200]}
+        if len(blob) > 4 * 1024 * 1024:
+            return {"ok": False, "kind": "bad_request", "message": "reference audio exceeds 4MB"}
+        ext = os.path.splitext(audio_path)[1].lower()
+        mime = {".wav": "audio/wav", ".mp3": "audio/mpeg"}.get(ext, "application/octet-stream")
+        return {"ok": True, "audio_b64": base64.b64encode(blob).decode("ascii"),
+                "mime": mime, "ext": ext, "title": voice.get("title") or vid}
+
     @router.post("/selected")
     def post_selected(payload: dict) -> dict:
         vid = str((payload or {}).get("id") or "").strip()
