@@ -61,6 +61,10 @@ except ImportError:  # pragma: no cover
 
 logger = logging.getLogger("drama3_local")
 
+
+class StreamNotSupported(RuntimeError):
+    """The router rejected the pcm + stream_format request (older router build)."""
+
 DEFAULT_BASE_URL = "http://127.0.0.1:9932"
 DEFAULT_MODEL = "ggml-org/drama-3-GGUF:Q4_K_M"
 DEFAULT_STATE_FILE = os.path.join("%LOCALAPPDATA%", "Drama3-Tools", "selected-voice.json")
@@ -345,6 +349,106 @@ class Drama3LocalTTSProvider(TTSProvider):
         except urllib.error.URLError as exc:
             raise RuntimeError(
                 f"drama3-local: cannot reach {url} ({exc.reason}) — is the LMM router running?") from None
+
+    def _post_stream(self, url: str, body: dict, api_key: str, timeout: float, on_bytes):
+        """POST and consume an INCREMENTAL response (chunked pcm stream).
+        Returns (sample_rate, bits, total_bytes). HTTPError passes through raw
+        (caller decides on fallback); URLError is wrapped like _post."""
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            ctype = response.headers.get("Content-Type", "")
+            rate, bits = SAMPLE_RATE, 16
+            for part in ctype.split(";")[1:]:
+                if "=" not in part:
+                    continue
+                key, val = part.strip().split("=", 1)
+                try:
+                    if key.lower() == "rate":
+                        rate = int(val)
+                    elif key.lower() == "bits":
+                        bits = int(val)
+                except ValueError:
+                    pass
+            total = 0
+            while True:
+                # 4KB reads: bigger buffers block until filled and delay the
+                # first audible chunk (measured 6.8s vs 1.8s first audio).
+                chunk = response.read(4096)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if on_bytes is not None:
+                    on_bytes(chunk)
+            return rate, bits, total
+
+    def stream_pcm(self, text: str, *, voice: Optional[str] = None,
+                   model: Optional[str] = None, on_chunk=None) -> dict:
+        """Stream synthesis via ``response_format=pcm`` + ``stream_format=audio``:
+        on_chunk(raw 16-bit LE PCM bytes) fires as audio arrives, so callers can
+        start playback before generation finishes. The router emits MONO (its
+        WAV output verifies 1ch/44100/16-bit). Raises StreamNotSupported when
+        the router rejects the streaming request on the first chunk — callers
+        may then fall back to plain wav synthesis."""
+        if not text or not text.strip():
+            raise ValueError("drama3-local: empty text")
+        cfg = _section()
+        base_url = str(cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
+        url = base_url + ("" if base_url.endswith("/v1") else "/v1") + "/audio/speech"
+        model = str(model or cfg.get("model") or DEFAULT_MODEL)
+        api_key = str(cfg.get("api_key") or "").strip()
+        n_predict = _validated_int(cfg, "n_predict", 2048, N_PREDICT_RANGE)
+        seed = _validated_int(cfg, "seed", 42, SEED_RANGE)
+        chunk_chars = _validated_int(cfg, "chunk_chars", 200, CHUNK_CHARS_RANGE)
+        timeout = float(cfg.get("timeout") or 300)
+
+        audio_ref, ref_text, _source = _resolve_reference(cfg, voice)
+        body: dict[str, Any] = {
+            "model": model,
+            "response_format": "pcm",
+            "stream_format": "audio",
+            "n_predict": n_predict,
+            "seed": seed,
+        }
+        if audio_ref is not None:
+            body["speaker_ref_b64"] = base64.b64encode(audio_ref).decode("ascii")
+            body["speaker_ref_text"] = ref_text
+        extra_body = cfg.get("extra_body")
+        if isinstance(extra_body, dict):
+            body.update(extra_body)  # raw passthrough wins
+
+        frame_limit_s = n_predict * SAMPLES_PER_TOKEN / SAMPLE_RATE - _FRAME_SLACK
+        chunks = _split_text(text, chunk_chars)
+        total_bytes = 0
+        rate = SAMPLE_RATE
+        bits = 16
+        for idx, chunk_text in enumerate(chunks):
+            body["input"] = chunk_text
+            try:
+                rate, bits, nbytes = self._post_stream(url, body, api_key, timeout, on_chunk)
+            except urllib.error.HTTPError as exc:
+                if idx == 0 and exc.code in (400, 404, 405, 406, 415, 422, 500, 501):
+                    raise StreamNotSupported(
+                        f"drama3-local: router rejected pcm/stream_format (HTTP {exc.code})") from None
+                raise RuntimeError(
+                    f"drama3-local: HTTP {exc.code} from {url} during stream") from None
+            except urllib.error.URLError as exc:
+                raise RuntimeError(
+                    f"drama3-local: cannot reach {url} ({exc.reason}) — is the LMM router running?") from None
+            seconds = nbytes / (rate * 2)  # mono 16-bit
+            if seconds >= frame_limit_s:
+                raise RuntimeError(
+                    f"drama3-local: chunk reached the n_predict frame limit ({seconds:.1f}s >= {frame_limit_s:.1f}s) — "
+                    f"lower tts.drama3-local.chunk_chars or raise n_predict")
+            total_bytes += nbytes
+        if total_bytes <= 0:
+            raise RuntimeError("drama3-local: stream produced no audio")
+        logger.info("drama3-local: streamed %d chunk(s), %d pcm bytes (%.1fs), model=%s",
+                    len(chunks), total_bytes, total_bytes / (rate * 2), model)
+        return {"sample_rate": rate, "channels": 1, "bits": bits}
 
     def _synthesize_chunk(self, text: str, url: str, body_base: dict, api_key: str,
                           timeout: float, frame_limit_s: float) -> bytes:

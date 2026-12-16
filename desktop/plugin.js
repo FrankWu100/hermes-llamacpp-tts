@@ -43,6 +43,9 @@ const $phase = atom('idle')
 const $elapsed = atom(0)
 
 const PREVIEW_POLL_MS = 1200
+/** Stream mode polls faster: each poll delivers a small PCM delta that feeds
+ *  the gapless player, so latency of the first audible bytes stays low. */
+const STREAM_POLL_MS = 350
 const PREVIEW_DEADLINE_MS = 240000
 /** The bridge cuts an RPC at 30s; guard against one that never settles so
  *  the button can't get stuck in the busy state forever. */
@@ -110,10 +113,139 @@ function playBase64(b64, onEnd, mime) {
   }
 }
 
+function b64ToBytes(b64) {
+  const bin = atob(b64)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i)
+  return out
+}
+
+/** Gapless Web Audio player for raw 16-bit LE PCM chunks (stream preview):
+ *  every push() schedules an AudioBufferSourceNode right after the previous
+ *  one ends, so audio starts as soon as the first bytes arrive instead of
+ *  waiting for the full clip. A plain <audio> element cannot play raw PCM. */
+function createPcmPlayer() {
+  const AC = window.AudioContext || window.webkitAudioContext
+  if (!AC) throw new Error('Web Audio unavailable')
+  const ctx = new AC()
+  let nextTime = 0
+  let rate = 44100
+  let channels = 1
+  let started = false
+  return {
+    configure(r, ch) { if (r > 0) rate = r; if (ch > 0) channels = ch },
+    push(bytes) {
+      const n = bytes.byteLength >> 1
+      if (n <= 0) return
+      const i16 = new Int16Array(bytes.buffer, bytes.byteOffset, n)
+      const frames = channels > 1 ? Math.floor(n / channels) : n
+      if (frames <= 0) return
+      const buf = ctx.createBuffer(channels, frames, rate)
+      if (channels === 1) {
+        const d = buf.getChannelData(0)
+        for (let i = 0; i < frames; i += 1) d[i] = i16[i] / 32768
+      } else {
+        for (let c = 0; c < channels; c += 1) {
+          const d = buf.getChannelData(c)
+          for (let i = 0; i < frames; i += 1) d[i] = i16[i * channels + c] / 32768
+        }
+      }
+      const src = ctx.createBufferSource()
+      src.buffer = buf
+      src.connect(ctx.destination)
+      const t = Math.max(ctx.currentTime + 0.05, nextTime)
+      src.start(t)
+      nextTime = t + buf.duration
+      started = true
+      if (ctx.state === 'suspended' && ctx.resume) ctx.resume().catch(() => {})
+    },
+    finish(onEnd) {
+      if (!started) {
+        try { ctx.close() } catch (err) { /* already closed */ }
+        if (onEnd) onEnd('no audio')
+        return
+      }
+      const waitMs = Math.max(0, (nextTime - ctx.currentTime) * 1000) + 150
+      setTimeout(() => {
+        try { ctx.close() } catch (err) { /* already closed */ }
+        if (onEnd) onEnd(null)
+      }, waitMs)
+    },
+    stop() { try { ctx.close() } catch (err) { /* already closed */ } }
+  }
+}
+
+/** Stream preview: poll /preview_job?offset=N for incremental 16-bit PCM and
+ *  feed the gapless player, so playback begins with the first generated
+ *  seconds (~2s) instead of the whole clip (~16s for the default text).
+ *  Routers without stream support fall back: the job re-synthesizes as WAV
+ *  and the done response carries audio_b64 like the non-stream path. */
+async function previewVoiceStream(voiceId, text) {
+  $busy.set(true)
+  $phase.set('synth')
+  $elapsed.set(0)
+  const t0 = Date.now()
+  let player = null
+  try {
+    const body = { stream: true }
+    if (voiceId) body.voice_id = voiceId
+    if (text) body.text = text
+    const res = await withTimeout(CTX.rest('/preview', { method: 'POST', body }), RPC_TIMEOUT_MS)
+    if (!res || !res.ok) {
+      host.notify({ kind: 'error', message: (res && res.message) || 'preview failed' })
+      return
+    }
+    if (res.audio_b64) { $phase.set('playing'); playBase64(res.audio_b64, () => $phase.set('idle')); return }  // legacy backend ignores stream
+    player = createPcmPlayer()
+    let offset = 0
+    let fallbackNotified = false
+    const deadline = Date.now() + PREVIEW_DEADLINE_MS
+    for (;;) {
+      await new Promise((r) => setTimeout(r, STREAM_POLL_MS))
+      $elapsed.set(Math.floor((Date.now() - t0) / 1000))
+      const st = await withTimeout(CTX.rest(`/preview_job?id=${encodeURIComponent(res.job)}&offset=${offset}`), RPC_TIMEOUT_MS)
+      if (!st || !st.ok) { host.notify({ kind: 'error', message: (st && st.message) || 'preview failed' }); return }
+      if (st.format && player) player.configure(st.format.sample_rate, st.format.channels)
+      if (st.pcm_b64 && player) {
+        player.push(b64ToBytes(st.pcm_b64))
+        offset = st.next_offset
+        if ($phase.get() === 'synth') $phase.set('playing')
+      }
+      if (st.state === 'done') {
+        if (st.audio_b64) {  // stream fell back to a full WAV (older router)
+          if (player) { player.stop(); player = null }
+          if (st.fallback && !fallbackNotified) {
+            fallbackNotified = true
+            host.notify({ kind: 'info', message: 'router does not support streaming — played full WAV' })
+          }
+          $phase.set('playing')
+          playBase64(st.audio_b64, () => $phase.set('idle'))
+          return
+        }
+        const p = player
+        player = null
+        p.finish((err) => {
+          if (err) host.notify({ kind: 'error', message: 'stream produced no audio' })
+          $phase.set('idle')
+        })
+        return
+      }
+      if (Date.now() > deadline) { host.notify({ kind: 'error', message: 'preview timed out' }); return }
+    }
+  } catch (err) {
+    host.notify({ kind: 'error', message: String((err && err.message) || err) })
+  } finally {
+    if (player) { try { player.stop() } catch (err) { /* already closed */ } }
+    $busy.set(false)
+    if ($phase.get() !== 'playing') $phase.set('idle')
+  }
+}
+
 /** Start a preview job and poll it — the desktop bridge cuts any single RPC at
  *  30s, and a cold synthesis (model waking from sleep) runs longer than that. */
-async function previewVoice(voiceId, text) {
+async function previewVoice(voiceId, text, stream) {
   if ($busy.get()) return
+  if (stream) return previewVoiceStream(voiceId, text)  // manages busy/phase itself
   $busy.set(true)
   $phase.set('synth')
   $elapsed.set(0)
@@ -221,6 +353,7 @@ function VoiceDialog({ onClose }) {
   const phase = useValue($phase)
   const elapsed = useValue($elapsed)
   const [previewText, setPreviewText] = useState('')
+  const [streamOn, setStreamOn] = useState(true)
   const [probeUrl, setProbeUrl] = useState(null)
   const [nodeDraft, setNodeDraft] = useState(null)
   const [paramsDraft, setParamsDraft] = useState(null)
@@ -410,7 +543,8 @@ function VoiceDialog({ onClose }) {
   // The frontend hot-reloads but the backend only re-imports on a plugin
   // toggle; /status carries an API version so an older gateway surfaces a
   // hint instead of mystery 404s (e.g. the ♪ sample button).
-  const backendStale = !(status && Number(status.api) >= BACKEND_API_MIN)
+  const backendApi = Number((status || {}).api || 0)
+  const backendStale = backendApi < BACKEND_API_MIN
   const selected = voices.selected || {}
   const online = modelsData ? Boolean(modelsData.online) : Boolean(router && router.online)
   const nd = nodeDraft || { base_url: settings.base_url || '', model: settings.model || '' }
@@ -516,7 +650,7 @@ function VoiceDialog({ onClose }) {
                   title: t('previewTest'),
                   className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
                   disabled: busy || phase === 'playing',
-                  onClick: (e) => { e.stopPropagation(); previewVoice(v.id, previewText) },
+                  onClick: (e) => { e.stopPropagation(); previewVoice(v.id, previewText, streamOn) },
                   children: '▶'
                 }),
                 jsx('button', {
@@ -541,10 +675,24 @@ function VoiceDialog({ onClose }) {
               placeholder: t('previewTextPlaceholder'),
               onChange: setPreviewText
             }),
+            jsx('button', {
+              type: 'button',
+              title: backendApi < 3 ? t('streamStaleTip') : t('streamTip'),
+              disabled: backendApi < 3,
+              onClick: () => setStreamOn(!streamOn),
+              className: cn(
+                'rounded-md border px-1.5 py-1 text-xs transition-colors',
+                streamOn
+                  ? 'border-(--ui-accent) text-(--ui-accent)'
+                  : 'border-(--ui-stroke-secondary) text-(--ui-text-tertiary)',
+                backendApi < 3 && 'cursor-not-allowed opacity-50'
+              ),
+              children: '⇉ ' + t('streamToggle')
+            }),
             jsx(Button, {
               kind: 'accent',
               disabled: busy || phase === 'playing',
-              onClick: () => previewVoice(null, previewText),
+              onClick: () => previewVoice(null, previewText, streamOn),
               children: busy
                 ? jsxs('span', { className: 'inline-flex items-center gap-1.5', children: [
                     jsx('span', { className: 'inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent' }),
@@ -828,6 +976,9 @@ export default {
       cloudExists: '這個 id 之前已下載過 — 保留現有檔案',
       cloudHint: '樣本是 Fish 生成的試聽音,存到插件自己的声音目錄。平台公開不代表可任意克隆使用,請尊重聲音授權。',
       linkCopied: '已複製 — 貼到瀏覽器開啟声音庫',
+      streamToggle: '串流',
+      streamTip: '串流試聽:語音邊生成邊播,開聲更快',
+      streamStaleTip: '串流需要較新後端 — 插件 off→on 重載',
     }
 
     ctx.i18n.register({
@@ -897,6 +1048,9 @@ export default {
         cloudExists: 'Already downloaded before — existing files kept',
         cloudHint: "Samples are Fish-generated previews, saved into the plugin's own voice storage; public visibility is not a cloning license — respect voice rights.",
         linkCopied: 'Copied — paste in a browser to open the voice library',
+        streamToggle: 'Stream',
+        streamTip: 'Stream preview: playback starts while still generating',
+        streamStaleTip: 'Streaming needs a newer backend — toggle the plugin off→on',
       },
       zh: zhTW,
       'zh-TW': zhTW

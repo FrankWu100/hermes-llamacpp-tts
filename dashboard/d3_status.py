@@ -8,7 +8,7 @@ Bump API_VERSION whenever routes change.
 
 from __future__ import annotations
 
-API_VERSION = 2
+API_VERSION = 3
 
 
 def setup(router, C) -> None:
