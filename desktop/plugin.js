@@ -286,6 +286,44 @@ function VoiceDialog({ onClose }) {
     onError: (err) => host.notify({ kind: 'error', message: String((err && err.message) || err) })
   })
 
+  const [cloudId, setCloudId] = useState('')
+  const [cloudInfo, setCloudInfo] = useState(null)
+
+  const cloudM = useMutation({
+    mutationFn: async () => {
+      const id = cloudId.trim().toLowerCase()
+      if (!/^[a-f0-9]{32}$/.test(id)) throw new Error(t('cloudNeedId'))
+      return CTX.rest('/cloud_model?id=' + encodeURIComponent(id))
+    },
+    onSuccess: (res) => {
+      if (res && res.ok) {
+        setCloudInfo(res.voice)
+      } else {
+        setCloudInfo(null)
+        host.notify({ kind: 'error', message: (res && res.message) || 'lookup failed' })
+      }
+    },
+    onError: (err) => host.notify({ kind: 'error', message: String((err && err.message) || err) })
+  })
+
+  const cloudImportM = useMutation({
+    mutationFn: () => CTX.rest('/cloud_import', {
+      method: 'POST',
+      body: { id: cloudId.trim().toLowerCase(), first_only: true, select: false }
+    }),
+    onSuccess: (res) => {
+      if (res && res.ok) {
+        host.notify({ kind: 'info', message: res.already_exists ? t('cloudExists') : `${t('cloudDone')}: ${res.voice.title}` })
+        setCloudInfo(null)
+        queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
+        queryClient.invalidateQueries({ queryKey: ['d3-status'] })
+      } else {
+        host.notify({ kind: 'error', message: (res && res.message) || 'import failed' })
+      }
+    },
+    onError: (err) => host.notify({ kind: 'error', message: String((err && err.message) || err) })
+  })
+
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
     queryClient.invalidateQueries({ queryKey: ['d3-status'] })
@@ -494,6 +532,47 @@ function VoiceDialog({ onClose }) {
           ] }) : null
         ] }),
 
+        // ---- cloud: fetch a reference voice from Fish Audio
+        jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+          jsx(SectionTitle, { children: t('cloudHeading') }),
+          jsxs('div', { className: 'flex items-center gap-1.5', children: [
+            jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('cloudIdLabel') }),
+            jsx(TextInput, {
+              value: cloudId,
+              placeholder: t('cloudIdPlaceholder'),
+              onChange: (v) => { setCloudId(v); setCloudInfo(null) }
+            }),
+            jsx(Button, {
+              disabled: cloudM.isPending,
+              onClick: () => cloudM.mutate(),
+              children: cloudM.isPending ? '…' : t('cloudFetch')
+            })
+          ] }),
+          cloudInfo ? jsxs('div', { className: 'flex flex-col gap-1 rounded-md border border-(--ui-stroke-secondary) p-2', children: [
+            jsxs('div', { className: 'text-xs font-medium', children: [
+              cloudInfo.title,
+              cloudInfo.author ? ` — ${cloudInfo.author}` : ''
+            ] }),
+            jsx('div', {
+              className: 'text-[0.625rem] text-(--ui-text-tertiary)',
+              children: `${(cloudInfo.samples || []).filter((s) => s.audio_available).length} ${t('cloudSamples')}`
+            }),
+            (cloudInfo.samples || [])[0] && (cloudInfo.samples || [])[0].text
+              ? jsx('div', {
+                  className: 'line-clamp-2 text-[0.625rem] text-(--ui-text-quaternary)',
+                  children: cloudInfo.samples[0].text
+                })
+              : null,
+            jsx('div', { className: 'flex justify-end', children: jsx(Button, {
+              kind: 'accent',
+              disabled: cloudImportM.isPending || !(cloudInfo.samples || []).some((s) => s.audio_available),
+              onClick: () => cloudImportM.mutate(),
+              children: cloudImportM.isPending ? t('cloudDownloading') : t('cloudDownload')
+            }) })
+          ] }) : null,
+          jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t('cloudHint') })
+        ] }),
+
         // ---- synthesis parameters
         jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsx(SectionTitle, { children: t('settingsHeading') }),
@@ -625,7 +704,18 @@ export default {
       cloneCreate: '建立聲音',
       cloneDone: '声音已建立',
       cloneNeedFile: '請先選擇音檔',
-      cloneFileTooLarge: '音檔超過 8MB'
+      cloneFileTooLarge: '音檔超過 8MB',
+      cloudHeading: '從雲端下載 (Fish Audio)',
+      cloudIdLabel: 'Voice ID',
+      cloudIdPlaceholder: '32 位 hex id…(fish.audio/m/<id>/ 或既有声音的 description.txt)',
+      cloudFetch: '查詢',
+      cloudNeedId: '請輸入 32 位 hex 的 voice id',
+      cloudSamples: '個可下載樣本',
+      cloudDownload: '下載 reference',
+      cloudDownloading: '下載中…',
+      cloudDone: '已從雲端下載',
+      cloudExists: '這個 id 之前已下載過 — 保留現有檔案',
+      cloudHint: '樣本是 Fish 生成的試聽音;平台公開不代表可任意克隆使用,請尊重聲音授權。'
     }
 
     ctx.i18n.register({
@@ -675,7 +765,18 @@ export default {
         cloneCreate: 'Create voice',
         cloneDone: 'Voice created',
         cloneNeedFile: 'Pick an audio file first',
-        cloneFileTooLarge: 'Audio file exceeds 8MB'
+        cloneFileTooLarge: 'Audio file exceeds 8MB',
+        cloudHeading: 'Fetch from cloud (Fish Audio)',
+        cloudIdLabel: 'Voice ID',
+        cloudIdPlaceholder: "32-hex id… (fish.audio/m/<id>/ or an existing voice's description.txt)",
+        cloudFetch: 'Look up',
+        cloudNeedId: 'Enter a 32-hex voice id',
+        cloudSamples: 'downloadable samples',
+        cloudDownload: 'Download reference',
+        cloudDownloading: 'Downloading…',
+        cloudDone: 'Fetched from cloud',
+        cloudExists: 'Already downloaded before — existing files kept',
+        cloudHint: 'Samples are Fish-generated previews; public visibility is not a cloning license — respect voice rights.'
       },
       zh: zhTW,
       'zh-TW': zhTW
