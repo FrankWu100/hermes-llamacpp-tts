@@ -1,0 +1,714 @@
+/**
+ * Drama-3 Local Voice — desktop UI for the drama3-local TTS plugin.
+ *
+ * Contributes: a statusbar chip that opens a settings DIALOG (API node +
+ * model picker, voice catalog with preview, synthesis parameters) and ⌘K
+ * commands (quick preview / open settings). No dock pane — the dialog keeps
+ * the right column free.
+ * Backend: dashboard/plugin_api.py at /api/plugins/drama3-local/.
+ *
+ * Plain ESM, loaded uncompiled — jsx() calls, no JSX syntax.
+ */
+
+import {
+  atom,
+  cn,
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  haptic,
+  host,
+  PALETTE_AREA,
+  queryClient,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Tip,
+  useMutation,
+  usePluginI18n,
+  useQuery,
+  useValue
+} from '@hermes/plugin-sdk'
+import { jsx, jsxs } from 'react/jsx-runtime'
+import { useEffect, useRef, useState } from 'react'
+
+const ID = 'drama3-local'
+
+/** Set in register(); components below close over it. */
+let CTX = null
+
+const $busy = atom(false)
+const $dialogOpen = atom(false)
+/** 'idle' | 'synth' | 'playing' — drives the preview button + chip display. */
+const $phase = atom('idle')
+const $elapsed = atom(0)
+
+const PREVIEW_POLL_MS = 1200
+const PREVIEW_DEADLINE_MS = 240000
+/** The bridge cuts an RPC at 30s; guard against one that never settles so
+ *  the button can't get stuck in the busy state forever. */
+const RPC_TIMEOUT_MS = 35000
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('rpc timeout')), ms))
+  ])
+}
+
+// ---------------------------------------------------------------- audio
+
+function playBase64(b64, onEnd) {
+  try {
+    const bin = atob(b64)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }))
+    const audio = new Audio(url)
+    const done = () => {
+      URL.revokeObjectURL(url)
+      audio.removeEventListener('ended', done)
+      audio.removeEventListener('error', done)
+      if (onEnd) onEnd()
+    }
+    audio.addEventListener('ended', done)
+    audio.addEventListener('error', done)
+    audio.play().catch(() => done())
+  } catch (err) {
+    if (onEnd) onEnd()
+    host.notify({ kind: 'error', message: String((err && err.message) || err) })
+  }
+}
+
+/** Start a preview job and poll it — the desktop bridge cuts any single RPC at
+ *  30s, and a cold synthesis (model waking from sleep) runs longer than that. */
+async function previewVoice(voiceId, text) {
+  if ($busy.get()) return
+  $busy.set(true)
+  $phase.set('synth')
+  $elapsed.set(0)
+  const t0 = Date.now()
+  try {
+    const body = {}
+    if (voiceId) body.voice_id = voiceId
+    if (text) body.text = text
+    const res = await withTimeout(CTX.rest('/preview', { method: 'POST', body }), RPC_TIMEOUT_MS)
+    if (!res || !res.ok) {
+      host.notify({ kind: 'error', message: (res && res.message) || 'preview failed' })
+      return
+    }
+    if (res.audio_b64) { $phase.set('playing'); playBase64(res.audio_b64, () => $phase.set('idle')); return }  // legacy sync backend (pre-job API)
+    const deadline = Date.now() + PREVIEW_DEADLINE_MS
+    for (;;) {
+      await new Promise((r) => setTimeout(r, PREVIEW_POLL_MS))
+      $elapsed.set(Math.floor((Date.now() - t0) / 1000))
+      const st = await withTimeout(CTX.rest(`/preview_job?id=${encodeURIComponent(res.job)}`), RPC_TIMEOUT_MS)
+      if (st && st.ok && st.state === 'done') {
+        $phase.set('playing')
+        playBase64(st.audio_b64, () => $phase.set('idle'))
+        return
+      }
+      if (st && !st.ok) { host.notify({ kind: 'error', message: st.message || 'preview failed' }); return }
+      if (Date.now() > deadline) { host.notify({ kind: 'error', message: 'preview timed out' }); return }
+    }
+  } catch (err) {
+    host.notify({ kind: 'error', message: String((err && err.message) || err) })
+  } finally {
+    $busy.set(false)
+    if ($phase.get() !== 'playing') $phase.set('idle')
+  }
+}
+
+// ---------------------------------------------------------------- small ui bits
+
+function SectionTitle({ children }) {
+  return jsx('div', {
+    className: 'text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)',
+    children
+  })
+}
+
+function Button({ onClick, children, disabled, title, kind }) {
+  return jsx('button', {
+    type: 'button',
+    title: title || null,
+    disabled: Boolean(disabled),
+    onClick,
+    className: cn(
+      'rounded-md px-2 py-1 text-xs transition-colors',
+      'border border-(--ui-stroke-secondary) hover:bg-(--chrome-action-hover)',
+      'disabled:cursor-not-allowed disabled:opacity-50',
+      kind === 'accent' && 'border-(--ui-accent) text-(--ui-accent)'
+    ),
+    children
+  })
+}
+
+function Dot({ ok }) {
+  return jsx('span', {
+    className: 'inline-block h-2 w-2 shrink-0 rounded-full',
+    style: { background: ok ? 'var(--ui-accent)' : 'var(--ui-text-quaternary)' }
+  })
+}
+
+function TextInput({ value, onChange, placeholder, type }) {
+  return jsx('input', {
+    type: type || 'text',
+    value,
+    placeholder: placeholder || null,
+    onChange: (e) => onChange(e.target.value),
+    className: 'min-w-0 flex-1 rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
+  })
+}
+
+// ---------------------------------------------------------------- settings dialog
+
+function VoiceDialog({ onClose }) {
+  const t = usePluginI18n(ID)
+  const busy = useValue($busy)
+  const phase = useValue($phase)
+  const elapsed = useValue($elapsed)
+  const [previewText, setPreviewText] = useState('')
+  const [probeUrl, setProbeUrl] = useState(null)
+  const [nodeDraft, setNodeDraft] = useState(null)
+  const [paramsDraft, setParamsDraft] = useState(null)
+
+  const voicesQ = useQuery({ queryKey: ['d3-voices'], queryFn: () => CTX.rest('/voices') })
+  const statusQ = useQuery({
+    queryKey: ['d3-status'],
+    queryFn: () => CTX.rest('/status'),
+    refetchInterval: 15000
+  })
+  const modelsQ = useQuery({
+    queryKey: ['d3-models', probeUrl],
+    queryFn: () => CTX.rest(probeUrl ? `/models?base_url=${encodeURIComponent(probeUrl)}` : '/models')
+  })
+
+  const voices = (voicesQ.data && voicesQ.data.ok) ? voicesQ.data : null
+  const status = (statusQ.data && statusQ.data.ok) ? statusQ.data : null
+  const settings = status ? status.settings : null
+  const modelsData = (modelsQ.data && modelsQ.data.ok) ? modelsQ.data : null
+
+  useEffect(() => {
+    if (!settings) return
+    if (nodeDraft === null) setNodeDraft({ base_url: settings.base_url || '', model: settings.model || '' })
+    if (paramsDraft === null) {
+      setParamsDraft({ n_predict: settings.n_predict, seed: settings.seed, chunk_chars: settings.chunk_chars })
+    }
+  }, [settings, nodeDraft, paramsDraft])
+
+  const selectM = useMutation({
+    mutationFn: (id) => CTX.rest('/selected', { method: 'POST', body: { id } }),
+    onSuccess: (res) => {
+      if (res && res.ok) {
+        queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
+        queryClient.invalidateQueries({ queryKey: ['d3-status'] })
+      } else {
+        host.notify({ kind: 'error', message: (res && res.message) || 'select failed' })
+      }
+    },
+    onError: (err) => host.notify({ kind: 'error', message: String((err && err.message) || err) })
+  })
+
+  const settingsM = useMutation({
+    mutationFn: (patch) => CTX.rest('/settings', { method: 'POST', body: patch }),
+    onSuccess: (res) => {
+      if (res && res.ok) {
+        // Seed the drafts from the authoritative response. Clearing them to
+        // null would let the refill effect re-populate from the still-stale
+        // status cache and snap the controls back to old values until the
+        // refetch lands (the "apply says ok but UI reverts" bug).
+        const s = res.settings
+        if (s) {
+          setNodeDraft({ base_url: s.base_url || '', model: s.model || '' })
+          setParamsDraft({ n_predict: s.n_predict, seed: s.seed, chunk_chars: s.chunk_chars })
+        } else {
+          setNodeDraft(null)
+          setParamsDraft(null)
+        }
+        setProbeUrl(null)
+        queryClient.invalidateQueries({ queryKey: ['d3-status'] })
+        queryClient.invalidateQueries({ queryKey: ['d3-models'] })
+        queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
+        host.notify({ kind: 'info', message: t('saved') })
+      } else {
+        host.notify({ kind: 'error', message: (res && res.message) || 'save failed' })
+      }
+    },
+    onError: (err) => host.notify({ kind: 'error', message: String((err && err.message) || err) })
+  })
+
+  const cloneFileRef = useRef(null)
+  const [cloneOpen, setCloneOpen] = useState(false)
+  const [cloneTitle, setCloneTitle] = useState('')
+  const [cloneTranscript, setCloneTranscript] = useState('')
+  const [cloneDesc, setCloneDesc] = useState('')
+  const [cloneFile, setCloneFile] = useState(null)
+  const [cloneSelectAfter, setCloneSelectAfter] = useState(true)
+
+  const cloneM = useMutation({
+    mutationFn: async () => {
+      if (!cloneFile) throw new Error(t('cloneNeedFile'))
+      if (cloneFile.size > 8 * 1024 * 1024) throw new Error(t('cloneFileTooLarge'))
+      const buf = new Uint8Array(await cloneFile.arrayBuffer())
+      let bin = ''
+      const CHUNK = 0x8000
+      for (let i = 0; i < buf.length; i += CHUNK) {
+        bin += String.fromCharCode.apply(null, buf.subarray(i, i + CHUNK))
+      }
+      return CTX.rest('/clone', {
+        method: 'POST',
+        body: {
+          title: cloneTitle.trim(),
+          transcript: cloneTranscript.trim(),
+          description: cloneDesc.trim(),
+          audio_b64: btoa(bin),
+          select: cloneSelectAfter
+        }
+      })
+    },
+    onSuccess: (res) => {
+      if (res && res.ok) {
+        host.notify({ kind: 'info', message: `${t('cloneDone')}: ${res.voice.title} (${res.duration_s}s)` })
+        setCloneOpen(false)
+        setCloneTitle(''); setCloneTranscript(''); setCloneDesc(''); setCloneFile(null)
+        if (cloneFileRef.current) cloneFileRef.current.value = ''
+        queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
+        queryClient.invalidateQueries({ queryKey: ['d3-status'] })
+      } else {
+        host.notify({ kind: 'error', message: (res && res.message) || 'clone failed' })
+      }
+    },
+    onError: (err) => host.notify({ kind: 'error', message: String((err && err.message) || err) })
+  })
+
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
+    queryClient.invalidateQueries({ queryKey: ['d3-status'] })
+    queryClient.invalidateQueries({ queryKey: ['d3-models'] })
+  }
+
+  if (voicesQ.isPending || statusQ.isPending) {
+    return jsx(Dialog, {
+      open: true,
+      onOpenChange: (open) => { if (!open) onClose() },
+      children: jsxs(DialogContent, { children: [
+        jsx(DialogHeader, { children: jsx(DialogTitle, { children: t('dialogTitle') }) }),
+        jsx('div', { className: 'p-3 text-xs text-(--ui-text-tertiary)', children: t('loading') })
+      ] })
+    })
+  }
+  if (!voices || !settings) {
+    return jsx(Dialog, {
+      open: true,
+      onOpenChange: (open) => { if (!open) onClose() },
+      children: jsxs(DialogContent, { children: [
+        jsx(DialogHeader, { children: jsx(DialogTitle, { children: t('dialogTitle') }) }),
+        jsxs('div', { className: 'flex flex-col gap-2 p-3 text-xs', children: [
+          jsx('div', { className: 'text-(--ui-text-tertiary)', children: t('backendError') }),
+          jsx(Button, { onClick: refresh, children: t('refresh') })
+        ] })
+      ] })
+    })
+  }
+
+  const router = status.router
+  const selected = voices.selected || {}
+  const online = modelsData ? Boolean(modelsData.online) : Boolean(router && router.online)
+  const nd = nodeDraft || { base_url: settings.base_url || '', model: settings.model || '' }
+  const pd = paramsDraft || { n_predict: settings.n_predict, seed: settings.seed, chunk_chars: settings.chunk_chars }
+  // Dropdown lists only models the API reports as audio-capable; the
+  // configured model stays visible even when the router hasn't detected
+  // its audio support yet (e.g. GGUF not downloaded → modality unknown).
+  const audioModels = ((modelsData && modelsData.models) || [])
+    .filter((m) => m.audio)
+    .sort((a, b) => (b.status === 'loaded' ? 1 : 0) - (a.status === 'loaded' ? 1 : 0))
+  const options = (nd.model && !audioModels.some((m) => m.id === nd.model))
+    ? [{ id: nd.model, status: '' }, ...audioModels]
+    : audioModels
+
+  return jsx(Dialog, {
+    open: true,
+    onOpenChange: (open) => { if (!open) onClose() },
+    children: jsxs(DialogContent, { style: { maxWidth: 560 }, children: [
+      jsx(DialogHeader, { children: jsxs(DialogTitle, { children: [
+        jsx('span', { children: t('dialogTitle') }),
+        jsx('span', { className: 'ml-2 inline-flex items-center gap-1.5 text-xs font-normal text-(--ui-text-tertiary)', children: [
+          jsx(Dot, { ok: online }),
+          jsx('span', { children: online ? t('statusOnline') : t('statusOffline') })
+        ] })
+      ] }) }),
+
+      jsxs('div', { className: 'flex flex-col gap-4 p-1 text-sm', style: { maxHeight: '70vh', overflowY: 'auto' }, children: [
+
+        // ---- connection: API node + model
+        jsxs('div', { className: 'flex flex-col gap-2', children: [
+          jsx(SectionTitle, { children: t('connectionHeading') }),
+          jsxs('div', { className: 'flex items-center gap-1.5', children: [
+            jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('nodeLabel') }),
+            jsx(TextInput, {
+              value: nd.base_url,
+              placeholder: 'http://127.0.0.1:9932',
+              onChange: (v) => setNodeDraft({ ...nd, base_url: v })
+            }),
+            jsx(Button, {
+              title: t('testTip'),
+              onClick: () => {
+                setProbeUrl(nd.base_url)
+                queryClient.invalidateQueries({ queryKey: ['d3-models', nd.base_url] })
+              },
+              children: t('testButton')
+            })
+          ] }),
+          jsxs('div', { className: 'flex items-center gap-1.5', children: [
+            jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('modelLabel') }),
+            jsx('div', { className: 'min-w-0 flex-1', children:
+              jsxs(Select, {
+                value: nd.model,
+                onValueChange: (v) => setNodeDraft({ ...nd, model: v }),
+                children: [
+                  jsx(SelectTrigger, { 'aria-label': t('modelLabel'), children: jsx(SelectValue, {}) }),
+                  jsx(SelectContent, { children: options.map((m) =>
+                    jsx(SelectItem, { value: m.id, children: m.status ? `${m.id} · ${m.status}` : m.id }, m.id)
+                  ) })
+                ]
+              })
+            })
+          ] }),
+          jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t('modelHint') }),
+          jsx('div', { className: 'flex justify-end', children: jsx(Button, {
+            kind: 'accent',
+            disabled: settingsM.isPending,
+            onClick: () => settingsM.mutate({ base_url: nd.base_url, model: nd.model }),
+            children: settingsM.isPending ? '…' : t('save')
+          }) })
+        ] }),
+
+        // ---- voices
+        jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+          jsx(SectionTitle, { children: t('voicesHeading') }),
+          jsxs('div', { className: 'max-h-44 overflow-y-auto rounded-md border border-(--ui-stroke-secondary)', children: [
+            jsxs('div', {
+              className: cn('flex cursor-pointer items-center gap-2 px-2 py-1.5 text-xs transition-colors',
+                selected.mode === 'none' ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)'),
+              onClick: () => selectM.mutate('none'),
+              children: [
+                jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.mode === 'none' ? '●' : '○' }),
+                jsx('span', { className: 'min-w-0 flex-1 truncate', children: t('defaultVoice') })
+              ]
+            }),
+            ...(voices.voices || []).map((v) => jsxs('div', {
+              className: cn('flex cursor-pointer items-center gap-2 px-2 py-1.5 text-xs transition-colors',
+                v.current ? 'bg-(--chrome-action-hover) ring-1 ring-(--ui-accent) ring-inset' : 'hover:bg-(--chrome-action-hover)'),
+              onClick: () => selectM.mutate(v.id),
+              children: [
+                jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: v.current ? '●' : '○' }),
+                jsxs('div', { className: 'min-w-0 flex-1', children: [
+                  jsx('div', { className: 'truncate font-medium', children: v.title || v.id }),
+                  jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
+                    children: v.description || v.id.slice(0, 16) })
+                ] }),
+                jsx('button', {
+                  type: 'button',
+                  title: t('preview'),
+                  className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
+                  disabled: busy || phase === 'playing',
+                  onClick: (e) => { e.stopPropagation(); previewVoice(v.id, previewText) },
+                  children: '▶'
+                })
+              ]
+            }, v.id))
+          ] }),
+          jsxs('div', { className: 'flex items-center gap-1.5', children: [
+            jsx(TextInput, {
+              value: previewText,
+              placeholder: t('previewTextPlaceholder'),
+              onChange: setPreviewText
+            }),
+            jsx(Button, {
+              kind: 'accent',
+              disabled: busy || phase === 'playing',
+              onClick: () => previewVoice(null, previewText),
+              children: busy
+                ? jsxs('span', { className: 'inline-flex items-center gap-1.5', children: [
+                    jsx('span', { className: 'inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent' }),
+                    jsx('span', { children: `${t('synthesizing')} ${elapsed}s` })
+                  ] })
+                : phase === 'playing'
+                  ? '▶ ' + t('playing')
+                  : '▶ ' + t('previewButton')
+            })
+          ] })
+        ] }),
+
+        // ---- clone: add a new reference voice from a user clip
+        jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+          jsxs('div', { className: 'flex items-center justify-between', children: [
+            jsx(SectionTitle, { children: t('cloneHeading') }),
+            jsx(Button, {
+              onClick: () => setCloneOpen(!cloneOpen),
+              children: cloneOpen ? t('cloneCancel') : '＋ ' + t('cloneAdd')
+            })
+          ] }),
+          cloneOpen ? jsxs('div', { className: 'flex flex-col gap-1.5 rounded-md border border-(--ui-stroke-secondary) p-2', children: [
+            jsxs('div', { className: 'flex items-center gap-1.5', children: [
+              jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('cloneTitle') }),
+              jsx(TextInput, { value: cloneTitle, onChange: setCloneTitle, placeholder: t('cloneTitlePlaceholder') })
+            ] }),
+            jsxs('div', { className: 'flex items-center gap-1.5', children: [
+              jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('cloneFileLabel') }),
+              jsx('input', {
+                type: 'file', accept: 'audio/*,.mp3,.wav,.ogg,.webm,.flac,.m4a', hidden: true,
+                ref: cloneFileRef,
+                onChange: (e) => setCloneFile((e.target.files && e.target.files[0]) || null)
+              }),
+              jsx(Button, { onClick: () => { if (cloneFileRef.current) cloneFileRef.current.click() }, children: t('clonePickFile') }),
+              jsx('span', {
+                className: 'min-w-0 flex-1 truncate text-[0.625rem] text-(--ui-text-quaternary)',
+                children: cloneFile ? `${cloneFile.name} (${(cloneFile.size / 1024).toFixed(0)} KB)` : t('cloneNoFile')
+              })
+            ] }),
+            jsx('textarea', {
+              value: cloneTranscript,
+              rows: 2,
+              placeholder: t('cloneTranscriptPlaceholder'),
+              onChange: (e) => setCloneTranscript(e.target.value),
+              className: 'min-w-0 flex-1 resize-none rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
+            }),
+            jsx(TextInput, { value: cloneDesc, onChange: setCloneDesc, placeholder: t('cloneDescPlaceholder') }),
+            jsxs('label', { className: 'flex items-center gap-1.5 text-xs text-(--ui-text-tertiary)', children: [
+              jsx('input', { type: 'checkbox', checked: cloneSelectAfter, onChange: (e) => setCloneSelectAfter(e.target.checked) }),
+              jsx('span', { children: t('cloneSelectAfter') })
+            ] }),
+            jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t('cloneHint') }),
+            jsx('div', { className: 'flex justify-end', children: jsx(Button, {
+              kind: 'accent',
+              disabled: cloneM.isPending,
+              onClick: () => cloneM.mutate(),
+              children: cloneM.isPending ? '…' : t('cloneCreate')
+            }) })
+          ] }) : null
+        ] }),
+
+        // ---- synthesis parameters
+        jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+          jsx(SectionTitle, { children: t('settingsHeading') }),
+          jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
+            jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: `n_predict · ${pd.n_predict}` }),
+            jsx('input', {
+              type: 'range', min: 512, max: 3072, step: 64, value: pd.n_predict,
+              style: { accentColor: 'var(--ui-accent)' }, className: 'w-full',
+              onChange: (e) => setParamsDraft({ ...pd, n_predict: Number(e.target.value) })
+            })
+          ] }),
+          jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
+            jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: `${t('chunkChars')} · ${pd.chunk_chars}` }),
+            jsx('input', {
+              type: 'range', min: 40, max: 500, step: 10, value: pd.chunk_chars,
+              style: { accentColor: 'var(--ui-accent)' }, className: 'w-full',
+              onChange: (e) => setParamsDraft({ ...pd, chunk_chars: Number(e.target.value) })
+            })
+          ] }),
+          jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
+            jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: t('seed') }),
+            jsx('input', {
+              type: 'number', min: 0, max: 4294967295, value: pd.seed,
+              onChange: (e) => setParamsDraft({ ...pd, seed: Number(e.target.value) }),
+              className: 'w-28 rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-0.5 text-xs outline-none focus:border-(--ui-accent)'
+            })
+          ] }),
+          jsx('div', { className: 'flex justify-end', children: jsx(Button, {
+            kind: 'accent',
+            disabled: settingsM.isPending,
+            onClick: () => settingsM.mutate({
+              n_predict: pd.n_predict, seed: pd.seed, chunk_chars: pd.chunk_chars
+            }),
+            children: settingsM.isPending ? '…' : t('save')
+          }) })
+        ] })
+      ] }),
+
+      jsx(DialogFooter, { children: jsx(Button, { onClick: onClose, children: t('close') }) })
+    ] })
+  })
+}
+
+// ---------------------------------------------------------------- statusbar chip
+
+function Chip() {
+  const t = usePluginI18n(ID)
+  const phase = useValue($phase)
+  const open = useValue($dialogOpen)
+  const statusQ = useQuery({ queryKey: ['d3-status'], queryFn: () => CTX.rest('/status') })
+  const selected = statusQ.data && statusQ.data.ok ? statusQ.data.selected : null
+  const label = selected && selected.mode === 'voice'
+    ? (selected.title || selected.id)
+    : t('defaultVoiceShort')
+  return jsx(Tip, {
+    label: t('chipTip'),
+    children: jsxs('span', { className: 'inline-flex h-full items-center', children: [
+      jsx('button', {
+        className: cn(
+          'inline-flex h-full items-center gap-1 px-1.5 text-[0.6875rem] transition-colors',
+          'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
+        ),
+        type: 'button',
+        onClick: () => { haptic('tap'); $dialogOpen.set(!open) },
+        children: phase === 'synth'
+          ? jsxs('span', { className: 'inline-flex items-center gap-1', children: [
+              jsx('span', { children: '🎙' }),
+              jsx('span', { className: 'inline-block animate-spin', children: '⟳' }),
+              jsx('span', { children: label })
+            ] })
+          : `🎙 ${phase === 'playing' ? '♪ ' : ''}${label}`
+      }),
+      open ? jsx(VoiceDialog, { onClose: () => $dialogOpen.set(false) }) : null
+    ] })
+  })
+}
+
+// ---------------------------------------------------------------- registration
+
+export default {
+  id: ID,
+  name: 'Drama-3 Local Voice',
+  register(ctx) {
+    CTX = ctx
+    const t = ctx.i18n
+    const zhTW = {
+      dialogTitle: '語音設定',
+      loading: '載入中…',
+      backendError: '後端無法連線 — drama3-local plugin 有啟用嗎?',
+      refresh: '重新整理',
+      statusOnline: '上線',
+      statusOffline: '離線',
+      provider: 'Provider',
+      connectionHeading: '連線(API node & 模型)',
+      nodeLabel: 'API node',
+      testButton: '測試',
+      testTip: '測試這個 node 並抓取模型清單',
+      modelLabel: '模型',
+      modelHint: '清單只列 API 標記支援 audio 的模型;你目前設定的模型永遠會顯示。',
+      voicesHeading: '聲音',
+      defaultVoice: '預設聲音(無參考)',
+      defaultVoiceShort: '預設',
+      preview: '試聽這個聲音',
+      previewButton: '試聽',
+      synthesizing: '合成中',
+      playing: '播放中',
+      previewTextPlaceholder: '試聽文字(可留空)…',
+      settingsHeading: '合成參數',
+      chunkChars: '分段字數',
+      seed: 'seed',
+      save: '套用',
+      saved: '設定已套用',
+      close: '關閉',
+      chipTip: 'Drama-3 本地語音 — 點擊開啟設定',
+      palettePreview: 'Drama-3:試聽目前聲音',
+      paletteSettings: 'Drama-3:語音設定',
+      cloneHeading: '新增聲音 (clone)',
+      cloneAdd: '新增聲音',
+      cloneCancel: '收起',
+      cloneTitle: '名稱',
+      cloneTitlePlaceholder: '給這個聲音取個名字…',
+      cloneFileLabel: '音檔',
+      clonePickFile: '選擇…',
+      cloneNoFile: '尚未選擇音檔',
+      cloneTranscriptPlaceholder: '台詞 — 音檔裡說了什麼(必填,須與內容相符)…',
+      cloneDescPlaceholder: '描述(可留空)…',
+      cloneSelectAfter: '建立後立即選用',
+      cloneHint: '建議 ≤30 秒、清晰人聲;上限 120 秒 / 8MB。存到 voices 資料夾,dvoice、VoiceManager、Hermes-TTS.ps1 都看得到。',
+      cloneCreate: '建立聲音',
+      cloneDone: '声音已建立',
+      cloneNeedFile: '請先選擇音檔',
+      cloneFileTooLarge: '音檔超過 8MB'
+    }
+
+    ctx.i18n.register({
+      en: {
+        dialogTitle: 'Voice settings',
+        loading: 'Loading…',
+        backendError: 'Backend unreachable — is the drama3-local plugin enabled?',
+        refresh: 'Refresh',
+        statusOnline: 'online',
+        statusOffline: 'offline',
+        provider: 'Provider',
+        connectionHeading: 'Connection (API node & model)',
+        nodeLabel: 'API node',
+        testButton: 'Test',
+        testTip: 'Test this node and fetch its model list',
+        modelLabel: 'Model',
+        modelHint: 'Only models the API reports as audio-capable are listed; your configured model always stays visible.',
+        voicesHeading: 'Voices',
+        defaultVoice: 'Default voice (no reference)',
+        defaultVoiceShort: 'default',
+        preview: 'Preview this voice',
+        previewButton: 'Play',
+        synthesizing: 'Generating',
+        playing: 'playing',
+        previewTextPlaceholder: 'Preview text (optional)…',
+        settingsHeading: 'Synthesis parameters',
+        chunkChars: 'chunk chars',
+        seed: 'seed',
+        save: 'Apply',
+        saved: 'Settings applied',
+        close: 'Close',
+        chipTip: 'Drama-3 local voice — click for settings',
+        palettePreview: 'Drama-3: Preview current voice',
+        paletteSettings: 'Drama-3: Voice settings',
+        cloneHeading: 'Add voice (clone)',
+        cloneAdd: 'Add voice',
+        cloneCancel: 'Collapse',
+        cloneTitle: 'Name',
+        cloneTitlePlaceholder: 'Name this voice…',
+        cloneFileLabel: 'Audio',
+        clonePickFile: 'Pick…',
+        cloneNoFile: 'no file selected',
+        cloneTranscriptPlaceholder: 'Transcript — what the clip says (required, must match the audio)…',
+        cloneDescPlaceholder: 'Description (optional)…',
+        cloneSelectAfter: 'Select it right away',
+        cloneHint: 'Prefer ≤30s of clean voice; limits 120s / 8MB. Saved under the voice folders — dvoice, VoiceManager and Hermes-TTS.ps1 see it too.',
+        cloneCreate: 'Create voice',
+        cloneDone: 'Voice created',
+        cloneNeedFile: 'Pick an audio file first',
+        cloneFileTooLarge: 'Audio file exceeds 8MB'
+      },
+      zh: zhTW,
+      'zh-TW': zhTW
+    })
+
+    ctx.register({
+      id: 'chip',
+      area: 'statusBar.right',
+      order: 130,
+      render: () => jsx(Chip, {})
+    })
+
+    ctx.register({
+      id: 'palette-preview',
+      area: PALETTE_AREA,
+      data: {
+        id: 'palette-preview',
+        label: t.t('palettePreview'),
+        keywords: ['drama3', 'tts', 'voice', '语音', '试听'],
+        run: () => previewVoice(null),
+        keepOpen: true
+      }
+    })
+
+    ctx.register({
+      id: 'palette-settings',
+      area: PALETTE_AREA,
+      data: {
+        id: 'palette-settings',
+        label: t.t('paletteSettings'),
+        keywords: ['drama3', 'tts', 'voice', 'setting', '設定', '语音设置', '模型'],
+        run: () => { $dialogOpen.set(true) }
+      }
+    })
+  }
+}

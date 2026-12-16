@@ -1,0 +1,8 @@
+name: drama3-local
+version: 0.1.0
+description: "Fish Drama-3 TTS served locally through a llama.cpp / LMM Router OpenAI-compatible endpoint — reference-voice cloning, n_predict/seed params, dvoice state-file compatible"
+author: Frank
+kind: standalone
+manifest_version: 2
+api_version: 1
+tags: [voice, tts, drama-3, local, openai-compatible]
