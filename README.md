@@ -1,8 +1,19 @@
 # Drama-3 Local TTS for Hermes
 
-A local text-to-speech plugin for Hermes powered by Fish Audio Drama-3 GGUF. Use a local llama.cpp-compatible server for speech synthesis, manage reference voices, and preview streaming audio from the optional desktop interface.
+A native local TTS provider for [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) powered by [Fish Audio Drama-3 GGUF](https://huggingface.co/ggml-org/drama-3-GGUF). Generate speech through a llama.cpp-compatible server, manage reference voices, and preview streaming audio from the optional Hermes Desktop interface.
 
-No API key or account login is required for the default local setup or publicly accessible Fish Audio voice imports.
+Local synthesis does not require a Fish Audio account or cloud API key. Online voice import is optional.
+
+## Screenshots
+
+Open **Voice settings** from the microphone icon in the Hermes Desktop status bar.
+
+| New UI | Classic UI |
+|:---:|:---:|
+| <img src="docs/screenshots/new-status.webp" width="280" alt="New UI microphone status bar icon"> | <img src="docs/screenshots/classic-status.webp" width="280" alt="Classic UI microphone status bar icon"> |
+| <img src="docs/screenshots/new-settings.webp" width="400" alt="Voice settings in the New UI"> | <img src="docs/screenshots/classic-settings.webp" width="400" alt="Voice settings in the Classic UI"> |
+
+*Illustrative UI mockups based on actual screenshots; voice names, descriptions and the storage path are anonymized. Sample voices shown are not bundled with the plugin.*
 
 ## Features
 
@@ -18,7 +29,7 @@ No API key or account login is required for the default local setup or publicly 
 - Streaming audio previews that start playing before synthesis finishes, with WAV mode and automatic fallback when streaming is unsupported.
 - Local voice library, synthesized previews, and original reference audio playback.
 - Create reference voices using your own audio clips.
-- Look up public Fish Audio voices by ID or URL and import their preview audio and transcripts after confirming usage rights. No API key is currently needed for publicly accessible samples.
+- Look up public Fish Audio voices by ID or URL and import their preview audio and transcripts after confirming usage rights.
 
 ## Requirements
 
@@ -41,7 +52,7 @@ No API key or account login is required for the default local setup or publicly 
 
 ## Quick Start
 
-Ensure that your local TTS server is running and that the configured model is available.
+Start a llama.cpp-compatible server with Drama-3 GGUF and make sure its `/v1/audio/speech` endpoint is available. The plugin connects to an existing server; it does not download models or launch the runtime.
 
 ```yaml
 tts:
@@ -59,7 +70,12 @@ You can also activate the provider from the CLI:
 hermes config set tts.provider drama3-local
 ```
 
-In Hermes Desktop, click the microphone icon (🎙), configure the connection and synthesis settings, select a voice, and click **Apply**. Use ▶ to preview synthesis or ♪ to listen to the reference audio.
+In Hermes Desktop:
+
+1. Click the microphone icon (🎙) to open **Voice settings**.
+2. Enter the server URL, select the model, and click **Test** to check the connection.
+3. Select a voice or leave **Default voice (no reference)** selected. Use ▶ to synthesize a preview or ♪ to listen to the reference audio.
+4. Choose **Stream** or **WAV** for previews, adjust synthesis settings, and click **Apply** to save your changes.
 
 ## Configuration
 
@@ -95,7 +111,16 @@ Each local voice is stored in its own directory:
 - `reference.txt`: matching transcript.
 - `model.json`: voice metadata, including title, description, and tags.
 
-To import a public voice, use **Browse voices** to open the [Fish Audio Voice Library](https://fish.audio/app/voice-library/), paste its ID or voice page URL, and select **Look up**. Confirm that you have the necessary rights and permissions, then select **Import voice**. The plugin fetches public metadata and downloads the existing preview sample from the returned media URL. Existing local voice directories are never overwritten.
+Use **Add voice** to create a reference voice from your own audio and matching transcript.
+
+To import a public reference sample from Fish Audio, if you have the necessary permissions:
+
+1. Select **Browse voices** to open the [Fish Audio Voice Library](https://fish.audio/app/voice-library/).
+2. Paste a voice ID or voice page URL and select **Look up**.
+3. Confirm your rights and permissions, then select **Import voice**.
+4. Select the imported voice in the voice list and click **Apply**.
+
+The plugin fetches public metadata and downloads the existing preview sample from the returned media URL. Public lookup and import currently work without a Fish Audio API key; access may change. Existing local voice directories are never overwritten.
 
 Imported voices record their source, the import time, and the user's rights acknowledgement in `model.json`. The off-platform license is recorded as unknown; acknowledgement is not independent verification of permission.
 
