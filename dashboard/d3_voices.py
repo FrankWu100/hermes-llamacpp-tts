@@ -48,8 +48,10 @@ def setup(router, C) -> None:
 
     @router.get("/sample_voice")
     def get_sample_voice(id: str) -> dict:
-        """Serve the ORIGINAL reference clip of a voice (the ♪ row button) —
-        plain playback without synthesis. Size-capped; mime from extension."""
+        """Serve the ORIGINAL reference clip of a voice (the ♪ row button) for
+        plain playback without synthesis. Always returns WAV: the app's audio
+        element failed silently on MP3 blobs while the WAV preview path plays
+        fine — so transcode via ffmpeg (44.1kHz mono, small payload)."""
         vid = (id or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", vid):
             return {"ok": False, "kind": "bad_request", "message": f"invalid voice id: {vid!r}"}
@@ -59,17 +61,34 @@ def setup(router, C) -> None:
         audio_path = voice.get("audio") or ""
         if not audio_path or not os.path.isfile(audio_path):
             return {"ok": False, "kind": "not_found", "message": "reference audio file missing"}
-        try:
+        ext = os.path.splitext(audio_path)[1].lower()
+        if ext != ".wav":
+            ffmpeg = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
+            if not ffmpeg:
+                return {"ok": False, "kind": "io",
+                        "message": "ffmpeg not found — cannot transcode the sample to wav"}
+            tmpdir = tempfile.mkdtemp(prefix="d3-sample-")
+            try:
+                wav_path = os.path.join(tmpdir, "sample.wav")
+                proc = subprocess.run(
+                    [ffmpeg, "-y", "-v", "error", "-i", audio_path,
+                     "-ar", "44100", "-ac", "1", wav_path],
+                    capture_output=True, timeout=60)
+                if proc.returncode != 0 or not os.path.isfile(wav_path):
+                    return {"ok": False, "kind": "bad_audio",
+                            "message": "sample transcode failed: "
+                                       + proc.stderr.decode("utf-8", "replace")[:200]}
+                with open(wav_path, "rb") as fh:
+                    blob = fh.read()
+            finally:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+        else:
             with open(audio_path, "rb") as fh:
                 blob = fh.read()
-        except OSError as exc:
-            return {"ok": False, "kind": "io", "message": str(exc)[:200]}
-        if len(blob) > 4 * 1024 * 1024:
-            return {"ok": False, "kind": "bad_request", "message": "reference audio exceeds 4MB"}
-        ext = os.path.splitext(audio_path)[1].lower()
-        mime = {".wav": "audio/wav", ".mp3": "audio/mpeg"}.get(ext, "application/octet-stream")
+        if len(blob) > 8 * 1024 * 1024:
+            return {"ok": False, "kind": "bad_request", "message": "sample audio exceeds 8MB"}
         return {"ok": True, "audio_b64": base64.b64encode(blob).decode("ascii"),
-                "mime": mime, "ext": ext, "title": voice.get("title") or vid}
+                "mime": "audio/wav", "ext": ".wav", "title": voice.get("title") or vid}
 
     @router.post("/selected")
     def post_selected(payload: dict) -> dict:

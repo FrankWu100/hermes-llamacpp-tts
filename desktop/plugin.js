@@ -91,15 +91,24 @@ function playBase64(b64, onEnd, mime) {
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
     const url = URL.createObjectURL(new Blob([bytes], { type: mime || 'audio/wav' }))
     const audio = new Audio(url)
+    let started = false
     const done = () => {
       URL.revokeObjectURL(url)
       audio.removeEventListener('ended', done)
       audio.removeEventListener('error', done)
       if (onEnd) onEnd()
     }
+    audio.addEventListener('playing', () => { started = true })
     audio.addEventListener('ended', done)
-    audio.addEventListener('error', done)
-    audio.play().catch(() => done())
+    // Never fail silently: the user pressing ♪/▶ must hear SOMETHING happen.
+    audio.addEventListener('error', () => {
+      if (!started) host.notify({ kind: 'error', message: 'audio playback failed (codec or file issue)' })
+      done()
+    })
+    audio.play().catch((err) => {
+      host.notify({ kind: 'error', message: `playback failed: ${(err && err.name) || err}` })
+      done()
+    })
   } catch (err) {
     if (onEnd) onEnd()
     host.notify({ kind: 'error', message: String((err && err.message) || err) })
@@ -411,6 +420,14 @@ function VoiceDialog({ onClose }) {
   const online = modelsData ? Boolean(modelsData.online) : Boolean(router && router.online)
   const nd = nodeDraft || { base_url: settings.base_url || '', model: settings.model || '' }
   const pd = paramsDraft || { n_predict: settings.n_predict, seed: settings.seed, chunk_chars: settings.chunk_chars }
+  // Apply stays grey until something actually changed (user request): the
+  // drafts differ from the committed settings, or a voice is staged.
+  // (Must sit AFTER nd/pd are defined — they are const, so order matters.)
+  const settingsDirty = nd.base_url !== (settings.base_url || '')
+    || nd.model !== (settings.model || '')
+    || pd.n_predict !== settings.n_predict
+    || pd.seed !== settings.seed
+    || pd.chunk_chars !== settings.chunk_chars
   // Dropdown lists only models the API reports as audio-capable; the
   // configured model stays visible even when the router hasn't detected
   // its audio support yet (e.g. GGUF not downloaded → modality unknown).
@@ -669,7 +686,7 @@ function VoiceDialog({ onClose }) {
       jsx(DialogFooter, { children: jsxs('div', { className: 'flex items-center justify-end gap-1.5', children: [
         jsx(Button, {
           kind: 'accent',
-          disabled: applyAllM.isPending,
+          disabled: applyAllM.isPending || !(settingsDirty || pendingVoice !== undefined),
           onClick: () => applyAllM.mutate({
             settings: {
               base_url: nd.base_url, model: nd.model,
