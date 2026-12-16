@@ -5,8 +5,9 @@ Speaks Fish Audio's Drama-3 model **locally** through an OpenAI-compatible
 ``http://127.0.0.1:9932``). Stdlib only; ffmpeg is used solely to transcode the
 server's WAV output when the delivery target wants another container.
 
-This mirrors the contract of ``Drama3-TTS.ps1`` (same body fields, same voice-state
-file, same chunking/limits), so ``dvoice``/VoiceManager keep working unchanged.
+Self-contained Python — no dependency on the older PowerShell scripts. The body
+fields, voice-state file and chunking limits stay compatible with them, so
+``dvoice``/VoiceManager interop keeps working when roots/state are shared.
 
 Config (``tts.drama3-local`` namespace — everything has a working default)::
 
@@ -21,7 +22,7 @@ Config (``tts.drama3-local`` namespace — everything has a working default)::
         chunk_chars: 200                     # 40..500 — sentence-aware split size
         timeout: 300                         # seconds; a sleeping model can take ~30s to wake
         voice_state_file: "%LOCALAPPDATA%/Drama3-Tools/selected-voice.json"
-        voice_roots: ["~/voices", "~/Documents/Voice/voices"]
+        voice_roots: ["<HERMES_HOME>/voices/drama3-local"]  # plugin-owned default; override to point elsewhere
         # Explicit reference-voice override (wins over the state file):
         # speaker_ref_audio: C:/Users/Frank/voices/<id>/reference.mp3
         # speaker_ref_text: "transcript..."        (or speaker_ref_text_file: path)
@@ -63,11 +64,24 @@ logger = logging.getLogger("drama3_local")
 DEFAULT_BASE_URL = "http://127.0.0.1:9932"
 DEFAULT_MODEL = "ggml-org/drama-3-GGUF:Q4_K_M"
 DEFAULT_STATE_FILE = os.path.join("%LOCALAPPDATA%", "Drama3-Tools", "selected-voice.json")
-DEFAULT_VOICE_ROOTS = ("~/voices", "~/Documents/Voice/voices")
+
+
+def _default_voice_root() -> str:
+    """Plugin-owned reference-voice storage under the Hermes home.
+
+    Self-contained by design: no dependency on ~/voices or the PowerShell-era
+    Documents/Voice folders. Point ``tts.drama3-local.voice_roots`` at your
+    own folders (e.g. the legacy ``~/voices``) to change the location."""
+    home = (os.environ.get("HERMES_HOME", "").strip()
+            or os.path.join(os.path.expanduser("~"), ".hermes"))
+    return os.path.join(home, "voices", "drama3-local")
+
+
+DEFAULT_VOICE_ROOTS = (_default_voice_root(),)
 N_PREDICT_RANGE = (512, 3072)
 SEED_RANGE = (0, 4294967295)
 CHUNK_CHARS_RANGE = (40, 500)
-# Drama-3 frame budget (same formula Drama3-TTS.ps1 uses): n_predict tokens x 2048
+# Drama-3 frame budget: n_predict tokens x 2048
 # samples/token at 44100 Hz — a chunk whose audio reaches this was truncated.
 SAMPLES_PER_TOKEN = 2048
 SAMPLE_RATE = 44100

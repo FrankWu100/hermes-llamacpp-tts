@@ -429,9 +429,9 @@ function VoiceDialog({ onClose }) {
         // ---- voices
         jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsx(SectionTitle, { children: t('voicesHeading') }),
-          jsxs('div', { className: 'max-h-44 overflow-y-auto rounded-md border border-(--ui-stroke-secondary)', children: [
+          jsxs('div', { className: 'max-h-36 overflow-y-auto rounded-md border border-(--ui-stroke-secondary)', children: [
             jsxs('div', {
-              className: cn('flex cursor-pointer items-center gap-2 px-2 py-1.5 text-xs transition-colors',
+              className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                 selected.mode === 'none' ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)'),
               onClick: () => selectM.mutate('none'),
               children: [
@@ -440,16 +440,13 @@ function VoiceDialog({ onClose }) {
               ]
             }),
             ...(voices.voices || []).map((v) => jsxs('div', {
-              className: cn('flex cursor-pointer items-center gap-2 px-2 py-1.5 text-xs transition-colors',
+              className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                 v.current ? 'bg-(--chrome-action-hover) ring-1 ring-(--ui-accent) ring-inset' : 'hover:bg-(--chrome-action-hover)'),
+              title: v.description || v.id,
               onClick: () => selectM.mutate(v.id),
               children: [
                 jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: v.current ? '●' : '○' }),
-                jsxs('div', { className: 'min-w-0 flex-1', children: [
-                  jsx('div', { className: 'truncate font-medium', children: v.title || v.id }),
-                  jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                    children: v.description || v.id.slice(0, 16) })
-                ] }),
+                jsx('span', { className: 'min-w-0 flex-1 truncate', children: v.title || v.id }),
                 jsx('button', {
                   type: 'button',
                   title: t('preview'),
@@ -461,6 +458,11 @@ function VoiceDialog({ onClose }) {
               ]
             }, v.id))
           ] }),
+          jsx('div', {
+            className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
+            title: (voices.roots || []).join('\n'),
+            children: `${t('voicesRoots')}: ${(voices.roots || []).join(', ') || '—'}`
+          }),
           jsxs('div', { className: 'flex items-center gap-1.5', children: [
             jsx(TextInput, {
               value: previewText,
@@ -673,6 +675,7 @@ export default {
       modelLabel: '模型',
       modelHint: '清單只列 API 標記支援 audio 的模型;你目前設定的模型永遠會顯示。',
       voicesHeading: '聲音',
+      voicesRoots: '儲存位置',
       defaultVoice: '預設聲音(無參考)',
       defaultVoiceShort: '預設',
       preview: '試聽這個聲音',
@@ -700,7 +703,7 @@ export default {
       cloneTranscriptPlaceholder: '台詞 — 音檔裡說了什麼(必填,須與內容相符)…',
       cloneDescPlaceholder: '描述(可留空)…',
       cloneSelectAfter: '建立後立即選用',
-      cloneHint: '建議 ≤30 秒、清晰人聲;上限 120 秒 / 8MB。存到 voices 資料夾,dvoice、VoiceManager、Hermes-TTS.ps1 都看得到。',
+      cloneHint: '建議 ≤30 秒、清晰人聲;上限 120 秒 / 8MB。存到插件自己的声音目錄(位置見「聲音」區下方)。',
       cloneCreate: '建立聲音',
       cloneDone: '声音已建立',
       cloneNeedFile: '請先選擇音檔',
@@ -715,7 +718,7 @@ export default {
       cloudDownloading: '下載中…',
       cloudDone: '已從雲端下載',
       cloudExists: '這個 id 之前已下載過 — 保留現有檔案',
-      cloudHint: '樣本是 Fish 生成的試聽音;平台公開不代表可任意克隆使用,請尊重聲音授權。'
+      cloudHint: '樣本是 Fish 生成的試聽音,存到插件自己的声音目錄。平台公開不代表可任意克隆使用,請尊重聲音授權。'
     }
 
     ctx.i18n.register({
@@ -734,6 +737,7 @@ export default {
         modelLabel: 'Model',
         modelHint: 'Only models the API reports as audio-capable are listed; your configured model always stays visible.',
         voicesHeading: 'Voices',
+        voicesRoots: 'Storage',
         defaultVoice: 'Default voice (no reference)',
         defaultVoiceShort: 'default',
         preview: 'Preview this voice',
@@ -761,7 +765,7 @@ export default {
         cloneTranscriptPlaceholder: 'Transcript — what the clip says (required, must match the audio)…',
         cloneDescPlaceholder: 'Description (optional)…',
         cloneSelectAfter: 'Select it right away',
-        cloneHint: 'Prefer ≤30s of clean voice; limits 120s / 8MB. Saved under the voice folders — dvoice, VoiceManager and Hermes-TTS.ps1 see it too.',
+        cloneHint: "Prefer ≤30s clean voice; limits 120s / 8MB. Saved into the plugin's own voice storage (location shown under Voices).",
         cloneCreate: 'Create voice',
         cloneDone: 'Voice created',
         cloneNeedFile: 'Pick an audio file first',
@@ -776,7 +780,7 @@ export default {
         cloudDownloading: 'Downloading…',
         cloudDone: 'Fetched from cloud',
         cloudExists: 'Already downloaded before — existing files kept',
-        cloudHint: 'Samples are Fish-generated previews; public visibility is not a cloning license — respect voice rights.'
+        cloudHint: "Samples are Fish-generated previews, saved into the plugin's own voice storage; public visibility is not a cloning license — respect voice rights."
       },
       zh: zhTW,
       'zh-TW': zhTW
