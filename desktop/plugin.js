@@ -644,7 +644,30 @@ function VoiceDialog({ onClose }) {
               children: cloudImportM.isPending ? t('cloudDownloading') : t('cloudDownload')
             }) })
           ] }) : null,
-          jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t('cloudHint') })
+          jsxs('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: [
+            t('cloudHint'), ' ',
+            // Click = copy the URL (the renderer may not handle external
+            // navigation); the notify shows it either way so it's reachable.
+            jsx('span', {
+              className: 'cursor-pointer text-(--ui-accent) underline',
+              title: t('linkCopied'),
+              onClick: () => {
+                const url = 'https://fish.audio/app/voice-library/'
+                try {
+                  if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(url).then(
+                      () => host.notify({ kind: 'info', message: t('linkCopied') }),
+                      () => host.notify({ kind: 'info', message: url }))
+                  } else {
+                    host.notify({ kind: 'info', message: url })
+                  }
+                } catch (e) {
+                  host.notify({ kind: 'info', message: url })
+                }
+              },
+              children: 'https://fish.audio/app/voice-library/'
+            })
+          ] })
         ] }),
 
         // ---- synthesis parameters
@@ -803,7 +826,8 @@ export default {
       cloudDownloading: '下載中…',
       cloudDone: '已從雲端下載',
       cloudExists: '這個 id 之前已下載過 — 保留現有檔案',
-      cloudHint: '樣本是 Fish 生成的試聽音,存到插件自己的声音目錄。平台公開不代表可任意克隆使用,請尊重聲音授權。'
+      cloudHint: '樣本是 Fish 生成的試聽音,存到插件自己的声音目錄。平台公開不代表可任意克隆使用,請尊重聲音授權。',
+      linkCopied: '已複製 — 貼到瀏覽器開啟声音庫',
     }
 
     ctx.i18n.register({
@@ -871,7 +895,8 @@ export default {
         cloudDownloading: 'Downloading…',
         cloudDone: 'Fetched from cloud',
         cloudExists: 'Already downloaded before — existing files kept',
-        cloudHint: "Samples are Fish-generated previews, saved into the plugin's own voice storage; public visibility is not a cloning license — respect voice rights."
+        cloudHint: "Samples are Fish-generated previews, saved into the plugin's own voice storage; public visibility is not a cloning license — respect voice rights.",
+        linkCopied: 'Copied — paste in a browser to open the voice library',
       },
       zh: zhTW,
       'zh-TW': zhTW
