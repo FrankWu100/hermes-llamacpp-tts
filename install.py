@@ -12,6 +12,7 @@ FILES = (
     "plugin.yaml",
     "desktop/plugin.js",
     "skills/voice/SKILL.md",
+    "skills/expressive-speech/SKILL.md",
     "dashboard/manifest.json",
     "dashboard/plugin_api.py",
     "dashboard/tts_agent.py",

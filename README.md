@@ -16,6 +16,7 @@ Local text-to-speech integration for [Hermes Agent](https://hermes-agent.nousres
 - **Streaming audio** — Listen while generating, with WAV fallback on compatible servers.
 - **Fish Audio integration** — Import authorized public preview samples; no Fish Audio API key is currently required.
 - **Agent controls** — Manage models, voices, and synthesis settings through chat.
+- **Expressive speech** — English performance cues for compatible Fish-profile models.
 
 ## Model Compatibility
 
@@ -47,7 +48,7 @@ Enter your server address, click **Refresh**, choose a model, then **Apply** and
 
 Use a trusted server: speech requests can contain your text and active reference audio.
 
-## Agent Skill
+## Agent Skills
 
 The bundled `llamacpp-tts:voice` skill supports natural language commands.
 
@@ -60,6 +61,8 @@ The bundled `llamacpp-tts:voice` skill supports natural language commands.
 > Restore the default voice.
 >
 > Rename voice 1 to Narrator.
+
+The bundled `llamacpp-tts:expressive-speech` skill also guides emotion, delivery, and pauses on compatible Fish-profile models. For example: “Read this in a warm, relaxed voice.”
 
 No separate skill installation is required.
 

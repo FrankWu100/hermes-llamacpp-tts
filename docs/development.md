@@ -13,7 +13,7 @@ hermes plugins enable llamacpp-tts
 
 The installer uses `HERMES_HOME` when set. Otherwise it uses `%LOCALAPPDATA%\hermes` on Windows or `~/.hermes` on macOS and Linux. For another profile, run `python install.py --home "<profile directory>"` and enable the plugin in that same profile. Running the installer again updates plugin files and preserves settings and voices.
 
-For manual installation, copy `__init__.py`, `plugin.yaml`, `dashboard/`, `desktop/` and `skills/` together into `<HERMES_HOME>/plugins/llamacpp-tts/`. The plugin registers its bundled skill. No separate global skill installation is needed.
+For manual installation, copy `__init__.py`, `plugin.yaml`, `dashboard/`, `desktop/` and `skills/` together into `<HERMES_HOME>/plugins/llamacpp-tts/`. The plugin registers its bundled skills. No separate global skill installation is needed.
 
 Restart Hermes Desktop and enable **llama.cpp TTS** under **Capabilities → Plugins**. If the earlier Drama-3 plugin is still enabled, disable it to avoid duplicate microphone buttons.
 
@@ -32,7 +32,7 @@ __init__.py          # Hermes TTS provider
 plugin.yaml          # Plugin manifest
 dashboard/           # Modular settings, voices, cloud import and preview backend
 desktop/plugin.js    # Desktop settings UI; no build step required
-skills/voice/ # Bundled setup and troubleshooting guide
+skills/              # Bundled voice control and expressive speech skills
 tests/               # Regression tests
 ```
 

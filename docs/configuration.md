@@ -123,3 +123,18 @@ The bundled `llamacpp-tts:voice` skill uses two tools in the `llamacpp_tts` tool
 | Use shorter chunks | `llamacpp_tts_set` | `{"chunk_chars":120}` |
 
 Voice lists include a display number (0 = Default, 1–N = local voices), in addition to the persistent ID. Ask Hermes to choose a number from its last displayed list. Custom names and notes apply in both Desktop and Agent; send an empty string to restore an original field. Metadata edits work offline. Updates persist in the current profile. The tool checks the live model list, returns candidates for ambiguous names and leaves unspecified fields alone. It does not change the global TTS provider. A remote destination may require confirmation before use. Review the destination carefully because subsequent speech requests can include a private clip, transcript and credentials. Voice imports, cloning and deletion are outside these tools.
+
+### Expressive Speech
+
+The bundled [`llamacpp-tts:expressive-speech` skill](../skills/expressive-speech/SKILL.md) guides the Agent in writing speech with 43 reference cues and short English, free-form performance instructions. It checks the active provider and Fish profile before adding cues, retains the current model and voice, and uses Hermes's existing TTS tool. Basic or unknown models receive plain speech; the skill does not switch to another provider.
+
+The spoken text may be in any supported language. Example:
+
+```text
+[warm and gentle] 早安！今天有幾件事要提醒你。
+[excited] All tests passed!
+```
+
+The local Drama-3 comparison showed a difference for `[whispering]`; other cues and free-form descriptions are not guaranteed. Paired angle-bracket tags, speaker markers, and phoneme tags are excluded from this skill. Long text is still split by the existing engine; use short sentences and keep cues next to their words.
+
+Loading the skill guides requested expressive speech; it does not automatically inject cues into every voice reply or change the TTS engine.

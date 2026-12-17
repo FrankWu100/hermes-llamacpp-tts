@@ -53,9 +53,11 @@ class Profiles(unittest.TestCase):
         self.assertEqual({c.kwargs["name"] for c in ctx.register_tool.call_args_list},
                          {"llamacpp_tts_get", "llamacpp_tts_set"})
         self.assertEqual(ctx.register_tts_provider.call_args.args[0].name, "llamacpp-tts")
-        name, path = ctx.register_skill.call_args.args
-        self.assertEqual(name, "voice")
-        self.assertTrue(path.is_file())
+        skills = {call.args[0]: call.args[1] for call in ctx.register_skill.call_args_list}
+        self.assertEqual(set(skills), {"voice", "expressive-speech"})
+        for name, path in skills.items():
+            self.assertEqual(path, root / "skills" / name / "SKILL.md")
+            self.assertTrue(path.is_file())
 
     def test_profiles(self):
         for mid in [impl.DEFAULT_MODEL, "drama3-apex-25tight", "fish/S2-Pro-GGUF", "s2pro"]:
@@ -93,6 +95,18 @@ class Profiles(unittest.TestCase):
         self.assertEqual(request.full_url, "http://localhost:9932/v1/audio/speech")
         self.assertEqual(json.loads(request.data), {"model": "other", "input": "hello", "response_format": "wav"})
         self.assertEqual(out.read_bytes(), audio)
+
+    def test_expressive_cue_text_passes_through_both_synthesis_modes(self):
+        text = "[whispering] 這是個秘密。[break] [warm and gentle] Good morning."
+        out = self.home / "out.wav"
+        with patch.object(self.provider, "_post", return_value=wav()) as post:
+            self.provider.synthesize(text, str(out), model="drama3", format="wav")
+        self.assertEqual(post.call_args.args[1]["input"], text)
+        self.assertEqual(post.call_args.args[1]["response_format"], "wav")
+        with patch.object(self.provider, "_post_stream", return_value=(44100, 16, 8820)) as post:
+            self.provider.stream_pcm(text, model="drama3")
+        self.assertEqual(post.call_args.args[1]["input"], text)
+        self.assertEqual(post.call_args.args[1]["response_format"], "pcm")
 
     def test_preset_is_scoped_to_model(self):
         self.cfg["preset_voices"] = {"tts": "narrator"}
@@ -146,6 +160,7 @@ class Profiles(unittest.TestCase):
         dest = install(self.home)
         self.assertTrue((dest / "dashboard/plugin_api.py").is_file())
         self.assertTrue((dest / "skills/voice/SKILL.md").is_file())
+        self.assertTrue((dest / "skills/expressive-speech/SKILL.md").is_file())
         self.assertFalse((self.home / "skills").exists())
         self.assertFalse((dest / "tests").exists())
         state = Path(impl._state_file())
@@ -160,9 +175,11 @@ class Profiles(unittest.TestCase):
         self.assertFalse(check(self.home))
         self.assertIn("dashboard/tts_agent.py", FILES)
         (dest / "dashboard/tts_agent.py").unlink()
+        (dest / "skills/expressive-speech/SKILL.md").unlink()
         (dest / "__init__.py").write_text("# old release")
         self.assertEqual(check(self.home), [
             "Installed file differs: __init__.py",
+            "Missing installed file: skills/expressive-speech/SKILL.md",
             "Missing installed file: dashboard/tts_agent.py",
         ])
         install(self.home)

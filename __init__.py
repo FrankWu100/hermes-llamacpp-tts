@@ -514,3 +514,5 @@ def register(ctx) -> None:
     register_tools(ctx)
     ctx.register_skill("voice", Path(__file__).parent / "skills" / "voice" / "SKILL.md",
                        description="Manage llama.cpp TTS nodes, models and local reference voices.")
+    ctx.register_skill("expressive-speech", Path(__file__).parent / "skills" / "expressive-speech" / "SKILL.md",
+                       description="Use English expressive speech cues with compatible Fish-profile models.")
