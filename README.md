@@ -121,7 +121,7 @@ tts:
 
 The default directory is `<HERMES_HOME>/voices/llamacpp-tts/<voice_id>/`. Each voice contains one `reference.mp3` or `reference.wav`, a UTF-8 `reference.txt` transcript and `voice.json` metadata (title, description, tags, languages and source). Selection is stored by ID in `<HERMES_HOME>/plugin-data/llamacpp-tts/selected-voice.json`. This release uses a fresh namespace and library. Recreate voices in the new format. Existing folders are left untouched.
 
-Select a row and click **Apply** to save it. Use ▶ to synthesize a preview or ♪ to play the original clip.
+Select a voice (◐) and click **Play** below the list to preview it with your text. **Apply** saves it as the active voice (●). Click the pending row again to cancel the selection. The row buttons ▶ and ♪ synthesize that voice or play its original clip.
 
 Use **Add voice** to create a reference voice from your own audio and matching transcript.
 

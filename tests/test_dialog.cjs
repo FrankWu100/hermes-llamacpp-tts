@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const assert = require('node:assert/strict')
 const vm = require('node:vm')
 const source = fs.readFileSync(require.resolve('../desktop/plugin.js'), 'utf8')
-let index, items, applied
+let index, items, applied, preview
 const drafts = []
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
 const data = {
@@ -19,7 +19,8 @@ const status = data['llamacpp-tts-status']
 const live = { ...data['llamacpp-tts-models'], base_url: settings.base_url, online: true, preferred: 'drama3' }
 status.router = live
 function jsx(type, props) { items.push(props); return props }
-const {VoiceDialog: dialog, Chip} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\n({VoiceDialog, Chip})', {
+const {VoiceDialog: dialog, Chip} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\npreviewVoice = capturePreview; ({VoiceDialog, Chip})', {
+  capturePreview: (...args) => { preview = args },
   jsx, jsxs: jsx, atom: x => x, useValue: x => x, cn: () => '', usePluginI18n: () => x => x,
   useState(value) {
     const id = index++
@@ -116,3 +117,32 @@ settings.profile = 'fish'
 render()
 assert(items.find(p => p.placeholder === 'http://127.0.0.1:9932').value === other)
 console.log('Agent synchronization and unsaved draft preservation passed')
+
+drafts.length = 0
+status.selected = {mode: 'voice', id: 'saved', title: 'Saved'}
+render()
+const choose = text => items.find(p => p.onClick && Array.isArray(p.children)
+  && JSON.stringify(p.children[1]).includes(text)).onClick()
+const play = () => label('▶ previewButton').onClick()
+play()
+assert.deepEqual(preview, [null, '', true])
+items.find(p => p.placeholder === 'previewTextPlaceholder').onChange('Hello')
+choose('Sample')
+render()
+play()
+assert.deepEqual(preview, ['sample', 'Hello', true])
+select('streamToggle').onChange({target: {value: 'wav'}})
+render()
+play()
+assert.deepEqual(preview, ['sample', 'Hello', false])
+choose('defaultVoice')
+render()
+play()
+assert.deepEqual(preview, ['none', 'Hello', false])
+choose('defaultVoice')
+render()
+play()
+assert.deepEqual(preview, [null, 'Hello', false])
+assert.equal(status.selected.id, 'saved')
+assert(label('applyButton').disabled)
+console.log('Pending voice, WAV, stream, default and cancel previews passed')
