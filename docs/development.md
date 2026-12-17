@@ -52,7 +52,22 @@ skills/              # Bundled voice control and expressive speech skills
 tests/               # Regression tests
 ```
 
-Frontend changes are hot-reloaded. To reload backend changes, disable and re-enable the plugin from **Capabilities → Plugins**.
+Frontend changes can hot-reload. Modern Hermes handles API remounts itself; the plugin does not force a reload. On older Hermes versions (including 0.23.4), an already mounted backend may keep its old Python modules. If toggling the plugin in **Capabilities → Plugins** does not clear a revision mismatch, restart Gateway and Desktop, then start a new Agent session to load provider/tools updates.
+
+## Runtime diagnostics
+
+Installation and runtime versions are different checks:
+
+- `hermes plugins list` reports the installed manifest; `python install.py --check` verifies disk files.
+- The existing Desktop status request reports its embedded frontend revision to the backend. `/status` returns the loaded Dashboard config module revision, PID, load time (Unix seconds), and last selected config writer in `runtime`; the existing warning area shows a revision mismatch or missing marker. A mismatch is advisory, not a feature lock; API contract checks still gate unsupported features.
+- `llamacpp_tts_get({"action":"status"})` reports the Agent tools and shared config revisions, PID, load time, and last selected writer in `runtime`. The Agent provider registration has its own revision log; compare its PID rather than assuming the Agent and Dashboard share a process.
+- In Hermes logs, search for `TTS dashboard loaded`, `TTS frontend/backend`, `TTS agent provider registered`, `TTS agent tools registered`, `TTS config writer selected`, or `TTS settings write failed`. Writer is `not_used` until the runtime attempts a settings write. The frontend marker is client-reported and diagnostic only.
+
+All release markers are embedded in the respective loaded code; keep them synchronized with `plugin.yaml` (the regression test checks this). Never derive the loaded revision from the current on-disk manifest. Diagnostics neither add polling nor restart any process.
+
+Configuration capability detection prefers native `ConfigStore.patch_keys()`; older Hermes can use its native merged `save_config()` with lock checks. This fallback is isolated in `dashboard/tts_common.py` and can be removed when the old API is no longer supported. A modern write failure never retries through the legacy writer.
+
+## Tests
 
 Run Hermes's native diagnostic command from the repository, if available:
 

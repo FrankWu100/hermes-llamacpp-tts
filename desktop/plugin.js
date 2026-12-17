@@ -32,6 +32,8 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useRef, useState } from 'react'
 
 const ID = 'llamacpp-tts'
+const FRONTEND_REVISION = '0.3.8'
+const statusPath = '/status?frontend_revision=' + encodeURIComponent(FRONTEND_REVISION)
 
 /** Set in register(); components below close over it. */
 let CTX = null
@@ -51,10 +53,8 @@ const PREVIEW_DEADLINE_MS = 240000
  *  the button can't get stuck in the busy state forever. */
 const RPC_TIMEOUT_MS = 35000
 
-/** Backend /status API version this build requires. The desktop frontend
- *  hot-reloads on save but the gateway only re-imports the backend on a
- *  plugin toggle — when the running gateway is older the dialog warns
- *  instead of mystery-404ing on newer features. */
+/** Functional API gates, separate from loaded-revision diagnostics.
+ *  Modern Hermes owns API remounts; older hosts may retain mounted code. */
 const BACKEND_API_MIN = 6
 const VOICE_EDIT_API_MIN = 7
 
@@ -486,7 +486,7 @@ function VoiceDialog({ onClose }) {
 
   const statusQ = useQuery({
     queryKey: ['llamacpp-tts-status'],
-    queryFn: () => CTX.rest('/status'),
+    queryFn: () => CTX.rest(statusPath),
     refetchInterval: 15000, refetchOnMount: "always"
   })
   const status = statusQ.data?.ok ? statusQ.data : null
@@ -691,11 +691,14 @@ function VoiceDialog({ onClose }) {
     })
   }
 
-  // The frontend hot-reloads but the backend only re-imports on a plugin
-  // toggle; /status carries an API version so an older gateway surfaces a
-  // hint instead of mystery 404s (e.g. the original-reference button).
+  // API contract gates features; a different loaded revision is diagnostic
+  // only. Hermes owns hot-remount/restart, not the plugin.
   const backendApi = Number((status || {}).api || 0)
   const backendStale = backendApi < BACKEND_API_MIN
+  const backendRevision = status?.runtime?.revision || null
+  const revisionMismatch = !!status && !statusQ.isError && backendRevision !== FRONTEND_REVISION
+  const runtimeSummary = `UI ${FRONTEND_REVISION} · Backend ${backendRevision || '—'}`
+    + (Number.isInteger(status?.runtime?.pid) ? ` · PID ${status.runtime.pid}` : '')
   const cloudBackendStale = backendStale
   const voiceEditStale = backendApi < VOICE_EDIT_API_MIN
   const editRow = voiceEdit && voices.voices.find(v => v.id === voiceEdit.id)
@@ -726,9 +729,12 @@ function VoiceDialog({ onClose }) {
 
       jsxs('div', { className: 'llamacpp-tts-scroll flex flex-col gap-3 p-1 text-sm', style: { maxHeight: '70vh', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
 
-        backendStale ? jsx('div', {
+        (backendStale || revisionMismatch) ? jsxs('div', {
           className: 'rounded-md border border-(--ui-accent) px-2 py-1.5 text-xs text-(--ui-accent)',
-          children: t('backendStaleWarn')
+          children: [
+            jsx('div', { children: t(backendStale ? 'backendStaleWarn' : 'backendRevisionWarn') }),
+            jsx('div', { children: runtimeSummary })
+          ]
         }) : null,
 
         // ---- connection: API node + model — one tidy row (Apply lives in the footer)
@@ -1104,7 +1110,7 @@ function Chip() {
   const phase = useValue($phase)
   const open = useValue($dialogOpen)
   const statusQ = useQuery({
-    queryKey: ['llamacpp-tts-status'], queryFn: () => CTX.rest('/status'),
+    queryKey: ['llamacpp-tts-status'], queryFn: () => CTX.rest(statusPath),
     refetchInterval: open ? false : 30000
   })
   const status = statusQ.data
@@ -1144,6 +1150,7 @@ export default {
   name: 'llama.cpp TTS',
   register(ctx) {
     CTX = ctx
+    console.info(`[llamacpp-tts] frontend loaded: revision=${FRONTEND_REVISION}`)
     const t = ctx.i18n
     const zhTW = {
       dialogTitle: '語音設定',
@@ -1185,8 +1192,9 @@ export default {
       voiceEditReload: '重新載入插件後即可編輯音色資料。',
       applyButton: '套用',
       applyDone: '已套用',
-      backendStaleWarn: '後端是舊版本 — 到 Capabilities → Plugins 把 llamacpp-tts 扳 off→on 重載後,原音等新功能才可用',
+      backendStaleWarn: '後端 API 過舊 — 重新載入插件，若仍未更新，請重啟 Hermes Gateway 與 Desktop。',
       backendStaleTip: '後端未重載 — 請先把插件 off→on',
+      backendRevisionWarn: '前後端版本不同或尚未確認。重新載入插件；若仍顯示此訊息，請重啟 Hermes Gateway 與 Desktop。',
       previewButton: '試聽',
       stopPreview: '停止',
       synthesizing: '合成中',
@@ -1281,8 +1289,9 @@ export default {
         voiceEditReload: 'Reload the plugin to edit voice details.',
         applyButton: 'Apply',
         applyDone: 'Applied',
-        backendStaleWarn: 'Backend is an older build — toggle llamacpp-tts off→on in Capabilities → Plugins to enable new features (original reference, etc.)',
+        backendStaleWarn: 'Backend API is older. Reload the plugin; if this persists, restart Hermes Gateway and Desktop.',
         backendStaleTip: 'Backend not reloaded — toggle the plugin off→on first',
+        backendRevisionWarn: 'Frontend/backend revisions differ or are unconfirmed. Reload the plugin; if this persists, restart Hermes Gateway and Desktop.',
         previewButton: 'Play',
         stopPreview: 'Stop',
         synthesizing: 'Generating',

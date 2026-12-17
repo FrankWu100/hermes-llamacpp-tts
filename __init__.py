@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover
     TTSProvider = object  # type: ignore[assignment,misc]
 
 logger = logging.getLogger("llamacpp_tts")
+PROVIDER_REVISION = "0.3.8"
 
 
 class StreamNotSupported(RuntimeError):
@@ -516,3 +517,4 @@ def register(ctx) -> None:
                        description="Manage llama.cpp TTS nodes, models and local reference voices.")
     ctx.register_skill("expressive-speech", Path(__file__).parent / "skills" / "expressive-speech" / "SKILL.md",
                        description="Use English expressive speech cues with compatible Fish-profile models.")
+    logger.info("TTS agent provider registered: revision=%s pid=%s", PROVIDER_REVISION, os.getpid())

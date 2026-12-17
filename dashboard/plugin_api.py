@@ -3,7 +3,7 @@
 Thin entry point. The implementation is modularised into sibling modules —
 ``tts_common`` (shared helpers) plus one module per feature area — loaded
 through importlib under the remount-tracked name
-``hermes_dashboard_plugin_llamacpp-tts_<module>`` so a plugin toggle always
+``hermes_dashboard_plugin_llamacpp-tts_<module>`` so a supported native remount
 re-imports fresh code (hermes_cli.web_server_plugin_remount pops every module
 with that prefix whose file lives in this directory):
 
@@ -24,6 +24,7 @@ HTTP error bodies.
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 import sys
 from typing import Optional
@@ -85,3 +86,9 @@ def _load_sibling(fname: str):
 common = _load_sibling("tts_common.py")
 for _fname in _MODULES:
     _load_sibling(_fname).setup(router, common)
+_runtime = getattr(common, "_runtime_info", None)
+if callable(_runtime):
+    _info = _runtime("dashboard")
+    logging.getLogger("llamacpp_tts").info(
+        "TTS dashboard loaded: revision=%s pid=%s loaded_at=%s",
+        _info["revision"], _info["pid"], _info["loaded_at"])

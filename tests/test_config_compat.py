@@ -42,6 +42,7 @@ class ConfigCompatibility(unittest.TestCase):
                                     "hermes_cli.config_store": store,
                                     "hermes_yaml": yaml}),
             patch.object(C, "_notify_change", self.notify),
+            patch.object(C, "_CONFIG_WRITER", "not_used"),
         ]:
             p.start()
             self.addCleanup(p.stop)
@@ -86,6 +87,7 @@ class ConfigCompatibility(unittest.TestCase):
     def test_modern_preferred_and_single_write(self):
         result = self.desktop_apply({"model": "drama3-b", "seed": 43})
         self.assertTrue(result["ok"], result)
+        self.assertEqual(C._runtime_info("dashboard")["config_writer"], "modern")
         self.modern.assert_called_once_with(set_keys={
             "tts.llamacpp-tts.model": "drama3-b", "tts.llamacpp-tts.seed": 43})
         self.legacy.assert_not_called()
@@ -99,6 +101,7 @@ class ConfigCompatibility(unittest.TestCase):
         with self.legacy_only():
             result = self.desktop_apply({"base_url": "http://127.0.0.1:9932", "seed": 42})
         self.assertTrue(result["ok"], result)
+        self.assertEqual(C._runtime_info("dashboard")["config_writer"], "legacy")
         self.legacy.assert_called_once_with(
             {"tts": {"llamacpp-tts": {"base_url": "http://127.0.0.1:9932", "seed": 42}}},
             merge_existing=True,
@@ -134,6 +137,8 @@ class ConfigCompatibility(unittest.TestCase):
             result = json.loads(tts_agent._handler(tts_agent._set, tts_agent._SET)({"seed": 43}))
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["settings"]["seed"], 43)
+        self.assertEqual(result["runtime"]["config_writer"], "legacy")
+        self.assertEqual(result["runtime"]["role"], "agent")
         self.legacy.assert_called_once()
         self.notify.assert_called_once()
 

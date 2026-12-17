@@ -3,12 +3,23 @@
 import ipaddress
 import json
 import logging
+import os
 import threading
 from urllib.parse import urlsplit
 
 from . import tts_common as C
 
+AGENT_REVISION = "0.3.8"
 _LOCK = threading.Lock()
+
+
+def _agent_runtime():
+    runtime = getattr(C, "_runtime_info", None)
+    info = runtime("agent") if callable(runtime) else {
+        "role": "agent", "revision": None, "pid": os.getpid(),
+        "loaded_at": None, "config_writer": "unknown"}
+    return {**info, "tools_revision": AGENT_REVISION}
+
 _URL = {"type": "string", "description": "Trusted speech server URL, optionally ending in /v1."}
 _GET = {
     "action": {"type": "string", "enum": ["status", "models", "voices"]},
@@ -100,6 +111,7 @@ def _status(settings, node):
     elif cfg.get("speaker_ref_audio"):
         active = {"mode": "config_override"}
     return {"ok": True, "provider": C._tts_cfg().get("provider"), "settings": settings,
+            "runtime": _agent_runtime(),
             "online": node["online"], "cached": node["cached"],
             "model_listed": any(m["id"] == settings["model"] for m in _models(node)),
             "selected": active, "saved_reference": saved,
@@ -228,3 +240,7 @@ def register_tools(ctx):
                           handler=_handler(fn, fields))
         if registration is None:
             logging.getLogger("llamacpp_tts").debug("No registration handle for %s; check Hermes tool discovery", name)
+    info = _agent_runtime()
+    logging.getLogger("llamacpp_tts").info(
+        "TTS agent tools registered: tools_revision=%s config_revision=%s pid=%s loaded_at=%s",
+        info["tools_revision"], info["revision"], info["pid"], info["loaded_at"])

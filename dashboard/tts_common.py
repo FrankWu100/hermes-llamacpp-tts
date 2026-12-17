@@ -1,9 +1,9 @@
 """Shared helpers for the llamacpp-tts dashboard backend.
 
 Loaded by ``plugin_api.py`` through importlib under the tracked name
-``hermes_dashboard_plugin_llamacpp-tts_tts_common`` — the gateway remount
+``hermes_dashboard_plugin_llamacpp-tts_tts_common`` — the modern Hermes remount
 (``hermes_cli.web_server_plugin_remount``) pops every module with that prefix
-whose file lives in the dashboard directory, so toggling the plugin always
+whose file lives in the dashboard directory, so a supported native remount
 re-imports fresh code. Never import these siblings by bare name (sys.path):
 untracked copies would keep serving stale code after a remount.
 """
@@ -20,12 +20,31 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
 PLUGIN_NAME = "llamacpp-tts"
+# Embedded in the actual loaded code (do not read the installed manifest).
+RUNTIME_REVISION = "0.3.8"
+_LOADED_AT = time.time()
+_CONFIG_WRITER = "not_used"
+
+
+def _runtime_info(role: str) -> dict:
+    return {"role": role, "revision": RUNTIME_REVISION, "pid": os.getpid(),
+            "loaded_at": _LOADED_AT, "config_writer": _CONFIG_WRITER}
+
+
+def _note_config_writer(kind: str) -> None:
+    global _CONFIG_WRITER
+    if kind != _CONFIG_WRITER:
+        _CONFIG_WRITER = kind
+        logging.getLogger("llamacpp_tts").info(
+            "TTS config writer selected: revision=%s pid=%s writer=%s",
+            RUNTIME_REVISION, os.getpid(), kind)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -251,12 +270,14 @@ def _write_config_patch(changes: dict) -> None:
         module = None
     store = getattr(module, "ConfigStore", None)
     if callable(getattr(store, "active", None)) and callable(getattr(store, "patch_keys", None)):
+        _note_config_writer("modern")
         store.active().patch_keys(set_keys=keys)
         return  # Never retry a modern write failure using the legacy API.
 
     # Hermes 0.23.4: use its native merge, preserve explicit keys and preflight
     # the same managed/remote locks as its config-set command before any write.
     from hermes_cli.config import _exit_if_key_managed, save_config
+    _note_config_writer("legacy")
     for key in keys:
         _exit_if_key_managed(key, "set")
     save_config({"tts": {PLUGIN_NAME: changes}}, merge_existing=True,

@@ -8,8 +8,9 @@ const atom = value => ({ get: () => value, set: v => { value = v } })
 const invalidations = []
 const drafts = []
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
+const runtime = {role: "dashboard", revision: "0.3.8", pid: 1234, loaded_at: 10, config_writer: "modern"}
 const data = {
-  'llamacpp-tts-status': { ok: true, api: 7, settings },
+  'llamacpp-tts-status': { ok: true, api: 8, settings, runtime },
   'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample', original_title: 'Sample', original_description: 'Original description', custom_name: '', custom_note: '' }] },
   'llamacpp-tts-models': { ok: true, models: [
     { id: 'drama3', profile: 'fish', audio: true },
@@ -21,7 +22,7 @@ const status = data['llamacpp-tts-status']
 const live = { ...data['llamacpp-tts-models'], base_url: settings.base_url, online: true, preferred: 'drama3' }
 status.router = live
 function jsx(type, props) { items.push(props); return props }
-const {VoiceDialog: dialog, Chip, $playTarget, $phase} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\npreviewVoice = capturePreview; playSample = captureSample; stopPreview = captureStop; ({VoiceDialog, Chip, $playTarget, $phase})', {
+const {VoiceDialog: dialog, Chip, $playTarget, $phase, statusPath} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\npreviewVoice = capturePreview; playSample = captureSample; stopPreview = captureStop; ({VoiceDialog, Chip, $playTarget, $phase, statusPath})', {
   capturePreview: (...args) => { preview = args },
   captureSample: id => { sample = id }, captureStop: () => { stoppedPlayback = true },
   jsx, jsxs: jsx, atom, useValue: x => x.get(), cn: () => '', usePluginI18n: () => x => x,
@@ -42,6 +43,8 @@ const label = name => items.find(p => p.children === name)
 const select = name => items.find(p => p['aria-label'] === name)
 const previewButton = () => items.find(p => p.label === 'previewButton' || p.label === 'stopPreview')
 render()
+assert.equal(statusPath, '/status?frontend_revision=' + runtime.revision)
+assert(!label('backendRevisionWarn'))
 assert(label('voicesHeading') && label('seed') && label('cloudHeading'))
 assert.equal(select('modelLabel').children.map(p => p.value).join(','), 'drama3,generic')
 select('modelLabel').onChange({target: {value: 'generic'}})
@@ -247,3 +250,25 @@ assert(items.some(p => p.label === 'chipTip'))
 assert(!JSON.stringify(items).includes(status.selection_file))
 assert(!JSON.stringify(items).includes(settings.base_url))
 console.log('Concise status bar tooltip passed')
+
+// Different or missing runtime marker must be visible even when the API
+// contract is compatible, but must not lock settings or supported features.
+status.api = 8
+status.runtime = {...runtime, revision: '0.3.7'}
+render()
+assert(label('backendRevisionWarn'))
+assert(label('UI 0.3.8 · Backend 0.3.7 · PID 1234'))
+assert(!previewButton().disabled)
+items.find(p => p.type === 'number').onChange({target: {value: '43'}})
+render()
+assert(!label('applyButton').disabled)
+delete status.runtime
+render()
+assert(label('backendRevisionWarn'))
+assert(label('UI 0.3.8 · Backend —'))
+assert(!label('applyButton').disabled)
+status.runtime = runtime
+render()
+assert(!label('backendRevisionWarn'))
+assert(!label('applyButton').disabled)
+console.log('Loaded frontend/backend revision mismatch is advisory and clears on reload')

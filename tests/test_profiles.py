@@ -49,7 +49,10 @@ class Profiles(unittest.TestCase):
         plugin = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {spec.name: plugin}):
             spec.loader.exec_module(plugin)
-            plugin.register(ctx)
+            with self.assertLogs("llamacpp_tts", "INFO") as captured:
+                plugin.register(ctx)
+        self.assertIn("TTS agent provider registered: revision=" + plugin.PROVIDER_REVISION, "\n".join(captured.output))
+        self.assertIn("TTS agent tools registered:", "\n".join(captured.output))
         self.assertEqual({c.kwargs["name"] for c in ctx.register_tool.call_args_list},
                          {"llamacpp_tts_get", "llamacpp_tts_set"})
         self.assertEqual(ctx.register_tts_provider.call_args.args[0].name, "llamacpp-tts")

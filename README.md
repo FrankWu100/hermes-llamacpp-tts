@@ -62,6 +62,8 @@ hermes config set tts.provider llamacpp-tts
 
 Restart the Agent or start a fresh session after the plugin is loaded. In Desktop, enable **llama.cpp TTS** under **Capabilities → Plugins**, then click the microphone icon.
 
+After an update, reload the plugin through Hermes (toggle it off and on if needed). If the UI and backend revisions still differ, restart the Gateway and Desktop (especially on older Hermes releases). See [runtime diagnostics](docs/development.md#runtime-diagnostics).
+
 Enter your API endpoint, click **Refresh**, choose a model, then **Apply** and **Play**.
 
 For CLI-only use, configure the endpoint and model directly:
