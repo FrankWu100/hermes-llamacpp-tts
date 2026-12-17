@@ -114,18 +114,66 @@ def _notify_change() -> None:
         logging.getLogger("llamacpp_tts").debug("Desktop change notification unavailable", exc_info=True)
 
 
+def _atomic_json(path, value: dict) -> None:
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as fh:
+            tmp = Path(fh.name)
+            fh.write(json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8"))
+        os.replace(tmp, path)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
 def _write_state(state: dict) -> None:
     path = _state_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with _STATE_LOCK:
-        with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as fh:
-            tmp = Path(fh.name)
-            fh.write(json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
-        try:
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        _atomic_json(path, state)
     _notify_change()
+
+
+_VOICE_EDIT_LIMITS = {"custom_name": 80, "custom_note": 500}
+_VOICE_METADATA_FIELDS = ("id", "title", "description", "original_title",
+                          "original_description", "custom_name", "custom_note")
+
+
+def _edit_voice(payload: dict) -> dict:
+    """Edit only display metadata on a catalog voice; never replace its source or selection."""
+    fields = _VOICE_EDIT_LIMITS.keys()
+    if (not isinstance(payload, dict) or payload.keys() - (fields | {"id"})
+            or not payload.keys() & fields):
+        return {"ok": False, "kind": "validation", "message": "Provide a voice ID and custom_name or custom_note."}
+    vid = payload.get("id")
+    if not isinstance(vid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", vid) or vid.lower() == "none":
+        return {"ok": False, "kind": "validation", "message": "Choose a local reference voice."}
+    changes = {}
+    for key in payload.keys() & fields:
+        value = payload[key]
+        if not isinstance(value, str) or len(value.strip()) > _VOICE_EDIT_LIMITS[key]:
+            return {"ok": False, "kind": "validation", "message": f"Invalid {key} (max {_VOICE_EDIT_LIMITS[key]} characters)."}
+        changes[key] = value.strip()
+    try:
+        with _STATE_LOCK:
+            row = next(iter(_scan_voices(vid)), None)
+            if not row:
+                return {"ok": False, "kind": "not_found", "message": "Unknown voice ID."}
+            path = Path(row["audio"]).parent / "voice.json"
+            meta = json.loads(path.read_text(encoding="utf-8-sig"))
+            for key, value in changes.items():
+                if value:
+                    meta[key] = value
+                else:
+                    meta.pop(key, None)
+            _atomic_json(path, meta)
+            saved = next(iter(_scan_voices(vid)), None)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {"ok": False, "kind": "write", "message": "Could not save voice metadata."}
+    if saved is None or any(saved[k] != v for k, v in changes.items()):
+        return {"ok": False, "kind": "write", "message": "Could not verify saved voice metadata."}
+    _notify_change()
+    return {"ok": True, "voice": {k: saved[k] for k in _VOICE_METADATA_FIELDS}}
 
 
 def _select_voice(vid: str, *, check_only=False) -> dict:

@@ -56,6 +56,7 @@ const RPC_TIMEOUT_MS = 35000
  *  plugin toggle — when the running gateway is older the dialog warns
  *  instead of mystery-404ing on newer features. */
 const BACKEND_API_MIN = 6
+const VOICE_EDIT_API_MIN = 7
 
 const FISH_VOICE_LIBRARY = 'https://fish.audio/app/voice-library/'
 const FISH_TERMS = 'https://fish.audio/terms/'
@@ -531,6 +532,21 @@ function VoiceDialog({ onClose }) {
     onError: (err) => host.notify({ kind: 'error', message: String((err && err.message) || err) })
   })
 
+  const [voiceEdit, setVoiceEdit] = useState(null)
+  const voiceEditM = useMutation({
+    mutationFn: (p) => CTX.rest('/voice_metadata', { method: 'POST', body: p }),
+    onSuccess: (res) => {
+      if (res?.ok) {
+        setVoiceEdit(null)
+        refreshTtsQueries()
+        host.notify({ kind: 'info', message: t('voiceEditSaved') })
+      } else {
+        host.notify({ kind: 'error', message: res?.message || t('backendError') })
+      }
+    },
+    onError: (err) => host.notify({ kind: 'error', message: String(err?.message || err) })
+  })
+
   const cloneFileRef = useRef(null)
   const [cloneOpen, setCloneOpen] = useState(false)
   const [cloneTitle, setCloneTitle] = useState('')
@@ -657,6 +673,9 @@ function VoiceDialog({ onClose }) {
   const backendApi = Number((status || {}).api || 0)
   const backendStale = backendApi < BACKEND_API_MIN
   const cloudBackendStale = backendStale
+  const voiceEditStale = backendApi < VOICE_EDIT_API_MIN
+  const editRow = voiceEdit && voices.voices.find(v => v.id === voiceEdit.id)
+  const editPatch = editRow ? Object.fromEntries(['custom_name', 'custom_note'].filter(k => voiceEdit[k].trim() !== voiceEdit.initial[k]).map(k => [k, voiceEdit[k].trim()])) : {}
   const selected = (active && settings.profile === 'fish' ? status.selected : voices.selected) || {}
   const pd = paramsDraft || settings
   const nodeDirty = !active || chosen?.id !== settings.model
@@ -762,9 +781,9 @@ function VoiceDialog({ onClose }) {
                 children: [
                   jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.id === v.id ? '●' : (pendingVoice === v.id ? '◐' : '○') }),
                   jsxs('div', { className: 'min-w-0 flex-1', children: [
-                    jsx('div', { className: 'truncate font-medium', children: v.title || v.id }),
+                    jsx('div', { className: 'truncate font-medium', title: v.title, children: v.title || v.id }),
                     jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                      children: v.description || v.id.slice(0, 16) })
+                      title: v.description, children: v.description || v.id.slice(0, 16) })
                   ] }),
                   jsx('button', {
                     type: 'button',
@@ -781,10 +800,59 @@ function VoiceDialog({ onClose }) {
                     disabled: applyAllM.isPending || busy || phase === 'playing' || backendStale,
                     onClick: (e) => { e.stopPropagation(); playSample(v.id) },
                     children: '♪'
+                  }),
+                  jsx('button', {
+                    type: 'button',
+                    title: voiceEditStale ? t('backendStaleTip') : t('voiceEdit'),
+                    'aria-label': t('voiceEdit'),
+                    className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
+                    disabled: voiceEditStale || voiceEditM.isPending || !!editRow,
+                    onClick: (e) => {
+                      e.stopPropagation()
+                      const initial = { custom_name: v.custom_name || '', custom_note: v.custom_note || '' }
+                      setVoiceEdit({ id: v.id, ...initial, initial })
+                    },
+                    children: '✎'
                   })
                 ]
               }, v.id))
             ] }),
+            voiceEditStale && !backendStale ? jsx('div', {
+              className: 'text-xs text-(--ui-text-tertiary)', children: t('voiceEditReload')
+            }) : null,
+            editRow && !voiceEditStale ? jsxs('div', {
+              className: 'flex flex-col gap-2 rounded-md border border-(--ui-stroke-secondary) p-2',
+              children: [
+                jsx('div', { className: 'text-xs font-medium', children: t('voiceEdit') + ' · ' + editRow.title }),
+                jsxs('label', { className: 'flex flex-col gap-1 text-xs', children: [
+                  t('voiceCustomName'),
+                  jsx('input', {
+                    value: voiceEdit.custom_name, placeholder: editRow.original_title || editRow.title,
+                    maxLength: 80, disabled: voiceEditM.isPending,
+                    onChange: (e) => setVoiceEdit({ ...voiceEdit, custom_name: e.target.value }),
+                    className: 'min-w-0 rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
+                  })
+                ] }),
+                jsxs('label', { className: 'flex flex-col gap-1 text-xs', children: [
+                  t('voiceCustomNote'),
+                  jsx('textarea', {
+                    value: voiceEdit.custom_note, placeholder: editRow.original_description || '—',
+                    rows: 3, maxLength: 500, disabled: voiceEditM.isPending,
+                    onChange: (e) => setVoiceEdit({ ...voiceEdit, custom_note: e.target.value }),
+                    className: 'min-w-0 resize-y rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
+                  })
+                ] }),
+                jsx('div', { className: 'text-[0.625rem] text-(--ui-text-tertiary)', children: t('voiceEditHint') }),
+                jsxs('div', { className: 'flex justify-end gap-1.5', children: [
+                  jsx(Button, { disabled: voiceEditM.isPending, onClick: () => setVoiceEdit(null), children: t('voiceEditCancel') }),
+                  jsx(Button, {
+                    kind: 'accent', disabled: voiceEditM.isPending || !Object.keys(editPatch).length,
+                    onClick: () => voiceEditM.mutate({ id: voiceEdit.id, ...editPatch }),
+                    children: voiceEditM.isPending ? '…' : t('voiceEditSave')
+                  })
+                ] })
+              ]
+            }) : null,
             jsx('div', {
               className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
               title: (voices.roots || []).join('\n'),
@@ -1078,6 +1146,14 @@ export default {
       preview: '試聽這個聲音',
       previewTest: 'test — 用這個聲音合成試聽',
       previewSample: '原音 — 播放參考音檔 (sample)',
+      voiceEdit: '編輯音色',
+      voiceCustomName: '自訂名稱',
+      voiceCustomNote: '自訂備註',
+      voiceEditHint: '留空即顯示原始名稱或描述。',
+      voiceEditSave: '儲存',
+      voiceEditCancel: '取消',
+      voiceEditSaved: '音色資料已儲存',
+      voiceEditReload: '重新載入插件後即可編輯音色資料。',
       applyButton: '套用',
       applyDone: '已套用',
       backendStaleWarn: '後端是舊版本 — 到 Capabilities → Plugins 把 llamacpp-tts 扳 off→on 重載後,原音(♪)等新功能才可用',
@@ -1165,6 +1241,14 @@ export default {
         preview: 'Preview this voice',
         previewTest: 'Test — synthesize a preview with this voice',
         previewSample: 'Original — play the reference sample',
+        voiceEdit: 'Edit voice',
+        voiceCustomName: 'Custom name',
+        voiceCustomNote: 'Custom note',
+        voiceEditHint: 'Leave blank to use the original name or description.',
+        voiceEditSave: 'Save',
+        voiceEditCancel: 'Cancel',
+        voiceEditSaved: 'Voice details saved',
+        voiceEditReload: 'Reload the plugin to edit voice details.',
         applyButton: 'Apply',
         applyDone: 'Applied',
         backendStaleWarn: 'Backend is an older build — toggle llamacpp-tts off→on in Capabilities → Plugins to enable new features (♪ sample, etc.)',

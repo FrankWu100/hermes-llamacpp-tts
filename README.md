@@ -55,6 +55,8 @@ In Hermes Desktop, click 🎙 → **Voice settings**, enter a node URL and click
 
 The dialog shows the node you are editing. The status bar tracks the applied node. An unknown offline node has an empty picker. A previously reached node can show its last successful list while offline, with Apply and synthesis disabled. Cached IDs are stored per node under `<HERMES_HOME>/plugin-data/llamacpp-tts/nodes/`. Once a compatible model is available, its controls appear immediately. Apply the node and model before sending a preview.
 
+Use the pencil (✎) beside a reference voice to edit its custom name or note. Save the edit independently of Apply. Custom values replace the displayed title and description; clearing a field restores its original. The change does not select the voice or modify its reference audio or transcript.
+
 Switching to Basic keeps your Fish selection on disk and excludes the clip, transcript and Fish parameters from speech requests. Switching back restores the selection. Only use a trusted node because it receives your input and any active reference.
 
 <details>
@@ -73,7 +75,7 @@ These anonymized examples show the earlier Fish layout. The plugin label and sto
 
 The bundled `llamacpp-tts:voice` skill uses two tools in the `llamacpp_tts` toolset. Enable the plugin in the active Hermes profile and start a fresh session. Desktop can stay closed. If the tools are unavailable, check the toolset for that platform in `hermes tools`. The plugin requires Hermes with plugin skills and `ConfigStore.active().patch_keys` support.
 
-If the skill is visible but the tools are missing, run `python install.py --check` from the extracted release to compare the installed files. Pass `--home` to target the same profile as the Agent. Check that `dashboard/tts_agent.py` exists and `register(ctx)` in the installed `__init__.py` calls `register_tools(ctx)`. Check `hermes plugins list` for version 0.3.2 and two registered tools. Restart the Agent/gateway and open a new session after updating. If the plugin loads but discovery still omits the tools, enable the `llamacpp_tts` toolset for that platform with `hermes tools`. Native tool registrations are in the plugin, so searching only the Hermes core repository does not verify their presence.
+If the skill is visible but the tools are missing, run `python install.py --check` from the extracted release to compare the installed files. Pass `--home` to target the same profile as the Agent. Check that `dashboard/tts_agent.py` exists and `register(ctx)` in the installed `__init__.py` calls `register_tools(ctx)`. Check `hermes plugins list` for version 0.3.3 and two registered tools. Restart the Agent/gateway and open a new session after updating. If the plugin loads but discovery still omits the tools, enable the `llamacpp_tts` toolset for that platform with `hermes tools`. Native tool registrations are in the plugin, so searching only the Hermes core repository does not verify their presence.
 
 | Ask Hermes | Tool | Example arguments |
 |---|---|---|
@@ -82,10 +84,11 @@ If the skill is visible but the tools are missing, run `python install.py --chec
 | List local voices and their tags | `llamacpp_tts_get` | `{"action":"voices"}` |
 | Switch the node and model together | `llamacpp_tts_set` | `{"base_url":"http://127.0.0.1:9932","model":"ggml-org/drama-3-GGUF:Q4_K_M"}` |
 | Use Sample 1 | `llamacpp_tts_set` | `{"voice_id":"Sample 1"}` |
+| Rename or annotate Sample 1 | `llamacpp_tts_set` | `{"edit_voice":{"voice_id":"sample-1","custom_name":"Studio","custom_note":"Calm narration"}}` |
 | Clear the Fish reference | `llamacpp_tts_set` | `{"voice_id":"none"}` |
 | Use shorter chunks | `llamacpp_tts_set` | `{"chunk_chars":120}` |
 
-Updates persist in the current profile. The tool checks the live model list, returns candidates for ambiguous names and leaves unspecified fields alone. It does not change the global TTS provider. A remote destination may require confirmation before use. Review the destination carefully because subsequent speech requests can include a private clip, transcript and credentials. Voice imports, cloning and deletion are outside these tools.
+Voice lists include a display number (0 = Default, 1–N = local voices), in addition to the persistent ID. Ask Hermes to choose a number from its last displayed list. Custom names and notes apply in both Desktop and Agent; send an empty string to restore an original field. Metadata edits work offline. Updates persist in the current profile. The tool checks the live model list, returns candidates for ambiguous names and leaves unspecified fields alone. It does not change the global TTS provider. A remote destination may require confirmation before use. Review the destination carefully because subsequent speech requests can include a private clip, transcript and credentials. Voice imports, cloning and deletion are outside these tools.
 
 After a successful settings or voice change, the plugin broadcasts a Hermes event and Desktop refreshes immediately. Opening settings also refreshes. The existing 15/30-second polling remains as a fallback for separate processes or missed events. The status tool and the microphone tooltip include the selection file path for profile troubleshooting. Unsaved edits stay in the dialog. Configuration and voice selection are separate writes. If an update fails, check status before retrying.
 
@@ -121,7 +124,7 @@ tts:
 
 ## Voice Management
 
-The default directory is `<HERMES_HOME>/voices/llamacpp-tts/<voice_id>/`. Each voice contains one `reference.mp3` or `reference.wav`, a UTF-8 `reference.txt` transcript and `voice.json` metadata (title, description, tags, languages and source). Selection is stored by ID in `<HERMES_HOME>/plugin-data/llamacpp-tts/selected-voice.json`. This release uses a fresh namespace and library. Recreate voices in the new format. Existing folders are left untouched.
+The default directory is `<HERMES_HOME>/voices/llamacpp-tts/<voice_id>/`. Each voice contains one `reference.mp3` or `reference.wav`, a UTF-8 `reference.txt` transcript and `voice.json` metadata (title, description, tags, languages and source; optional `custom_name` and `custom_note` override the displayed title and description). Selection is stored by ID in `<HERMES_HOME>/plugin-data/llamacpp-tts/selected-voice.json`. This release uses a fresh namespace and library. Recreate voices in the new format. Existing folders are left untouched.
 
 Select a voice (◐) and click **Play** below the list to preview it with your text. **Apply** saves it as the active voice (●). Click the pending row again to cancel the selection. The row buttons ▶ and ♪ synthesize that voice or play its original clip.
 

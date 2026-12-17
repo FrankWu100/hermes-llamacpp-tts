@@ -18,6 +18,15 @@ _SET = {
     "base_url": _URL,
     "model": {"type": "string", "description": "Exact ID or unique part of a listed model ID."},
     "voice_id": {"type": "string", "description": "Local ID, unique title or 'none' to clear."},
+    "edit_voice": {
+        "type": "object", "description": "Edit local voice display metadata without selecting it; use alone.",
+        "properties": {
+            "voice_id": {"type": "string", "description": "Exact local reference voice ID from the list."},
+            **{k: {"type": "string", "maxLength": n, "description": "Empty string restores the original."}
+               for k, n in C._VOICE_EDIT_LIMITS.items()},
+        },
+        "required": ["voice_id"], "additionalProperties": False,
+    },
     "confirm_remote": {"type": "string", "description": "Exact destination URL only after user confirmation."},
     **{k: {"type": "integer", "minimum": lo, "maximum": hi}
        for k, (lo, hi) in C._SETTING_RANGES.items()},
@@ -60,7 +69,7 @@ def _voices(saved=None):
                  "current": bool(enabled and saved.get("id") == row["id"]),
                  "selectable": bool(enabled and row["transcript"])}
                 for row in C._scan_voices())
-    return rows
+    return [{"number": i, **row} for i, row in enumerate(rows)]
 
 
 def _match(query, rows):
@@ -74,7 +83,7 @@ def _match(query, rows):
 
 def _choices(kind, matches, rows):
     return _fail("ambiguous" if matches else "not_found", f"Choose one exact {kind} ID.",
-                 candidates=[{k: r[k] for k in ("id", "title") if k in r} for r in matches or rows])
+                 candidates=[{k: r[k] for k in ("number", "id", "title") if k in r} for r in matches or rows])
 
 
 def _models(node):
@@ -115,6 +124,12 @@ def _get(args):
 
 
 def _set(args):
+    if "edit_voice" in args:
+        edit = args["edit_voice"]
+        if (len(args) != 1 or not isinstance(edit, dict) or "voice_id" not in edit
+                or edit.keys() - (C._VOICE_EDIT_LIMITS.keys() | {"voice_id"})):
+            return _fail("validation", "Use edit_voice alone with a local voice ID and custom fields.")
+        return C._edit_voice({"id": edit["voice_id"], **{k: v for k, v in edit.items() if k != "voice_id"}})
     if not (args.keys() - {"confirm_remote"}):
         return _fail("validation", "Provide at least one setting.")
     old = C._effective_settings()
@@ -202,8 +217,8 @@ def _handler(fn, fields):
 
 def register_tools(ctx):
     for name, fn, fields, description in (
-        ("llamacpp_tts_get", _get, _GET, "Read TTS status, list models on a node, or list local voices."),
-        ("llamacpp_tts_set", _set, _SET, "Apply requested TTS node, model, voice or parameters to this Hermes profile."),
+        ("llamacpp_tts_get", _get, _GET, "Read TTS status, list models on a node, or list numbered local voices."),
+        ("llamacpp_tts_set", _set, _SET, "Apply TTS settings or edit local voice display metadata in this Hermes profile."),
     ):
         params = {"type": "object", "properties": fields, "additionalProperties": False}
         if fn is _get:

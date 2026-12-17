@@ -93,6 +93,10 @@ def _catalog(cfg, voice_id=None) -> list[dict]:
                     j = json.loads(fh.read().decode("utf-8-sig"))
                 title = str(j.get("title") or entry)
                 description = str(j.get("description") or "")[:200]
+                custom_name = j.get("custom_name")
+                custom_note = j.get("custom_note")
+                custom_name = custom_name.strip() if isinstance(custom_name, str) else ""
+                custom_note = custom_note.strip() if isinstance(custom_note, str) else ""
                 tags = [str(t) for t in (j.get("tags") or [])][:10]
                 languages = [str(x) for x in (j.get("languages") or [])][:6]
             except (OSError, ValueError, TypeError, AttributeError):
@@ -100,7 +104,9 @@ def _catalog(cfg, voice_id=None) -> list[dict]:
             transcript = os.path.join(d, "reference.txt")
             has_transcript = os.path.isfile(transcript)
             voices[entry] = {
-                "id": entry, "title": title, "description": description,
+                "id": entry, "title": custom_name or title, "description": custom_note or description,
+                "original_title": title, "original_description": description,
+                "custom_name": custom_name, "custom_note": custom_note,
                 "tags": tags, "languages": languages,
                 "audio": ref,
                 "transcript": transcript if has_transcript else None,

@@ -8,8 +8,8 @@ const invalidations = []
 const drafts = []
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
 const data = {
-  'llamacpp-tts-status': { ok: true, api: 6, settings },
-  'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample' }] },
+  'llamacpp-tts-status': { ok: true, api: 7, settings },
+  'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample', original_title: 'Sample', original_description: 'Original description', custom_name: '', custom_note: '' }] },
   'llamacpp-tts-models': { ok: true, models: [
     { id: 'drama3', profile: 'fish', audio: true },
     { id: 'generic', profile: 'basic', audio: null },
@@ -166,3 +166,32 @@ const defaultRow = items.find(p => p.onClick && Array.isArray(p.children)
   && JSON.stringify(p.children[1]).includes('defaultVoice'))
 assert.equal(defaultRow.children[0].children, '●')
 console.log('Native event refresh and default voice UI passed')
+
+// Edit metadata without selecting a different reference or applying TTS settings.
+render()
+let pencil = select('voiceEdit')
+assert(pencil && !pencil.disabled)
+let stopped = false
+pencil.onClick({stopPropagation: () => { stopped = true }})
+assert(stopped)
+render()
+assert(label('voiceEditSave').disabled)
+const alias = () => items.find(p => p.placeholder === 'Sample' && p.maxLength === 80)
+const note = () => items.find(p => p.placeholder === 'Original description' && p.maxLength === 500)
+alias().onChange({target: {value: 'Studio'}})
+render()
+note().onChange({target: {value: 'Notes'}})
+render()
+assert(!label('voiceEditSave').disabled)
+label('voiceEditSave').onClick()
+assert.equal(JSON.stringify(applied), JSON.stringify({id: 'sample', custom_name: 'Studio', custom_note: 'Notes'}))
+assert(label('applyButton').disabled)
+assert.equal(status.selected.mode, 'none')
+label('voiceEditCancel').onClick()
+render()
+assert(!label('voiceEditSave'))
+status.api = 6
+render()
+assert(select('voiceEdit').disabled && label('voiceEditReload'))
+assert(!label('backendStaleWarn'))
+console.log('Voice edit draft, independent save, cancel, and older backend guard passed')

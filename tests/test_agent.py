@@ -67,6 +67,7 @@ class AgentTools(unittest.TestCase):
         self.discovery.assert_not_called()
         self.assertEqual(len(voices["voices"]), 4)
         self.assertEqual(voices["voices"][0]["id"], "none")
+        self.assertEqual([row["number"] for row in voices["voices"]], [0, 1, 2, 3])
         self.assertTrue(voices["voices"][0]["current"])
         self.assertFalse(voices["voices"][0]["requires_reference"])
         self.assertNotIn(str(self.root), str(voices))
@@ -78,6 +79,71 @@ class AgentTools(unittest.TestCase):
         self.assertEqual(self.apply(voice_id="Default (no reference)")["selected"]["mode"], "none")
         self.assertTrue(self.get("voices")["voices"][0]["current"])
         self.store.patch_keys.assert_not_called()
+
+    def test_custom_voice_metadata(self):
+        path = self.root / "v1" / "voice.json"
+        original = {"title": "原始名稱", "description": "原始說明", "tags": ["calm"],
+                    "source": {"type": "fish", "rights_acknowledged": True}}
+        path.write_text(json.dumps(original), encoding="utf-8")
+        self.assertTrue(self.apply(voice_id="v1")["ok"])
+        state = Path(C._state_file()).read_bytes()
+        self.discovery.reset_mock()
+        self.discovery.side_effect = OSError("offline")
+        with patch.object(C, "_notify_change") as notify:
+            result = self.apply(edit_voice={"voice_id": "v1", "custom_name": " Studio ",
+                                            "custom_note": "  My note  "})
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["voice"]["title"], "Studio")
+            self.assertEqual(result["voice"]["description"], "My note")
+            self.assertEqual(result["voice"]["original_title"], original["title"])
+            notify.assert_called_once()
+            row = next(v for v in self.get("voices")["voices"] if v["id"] == "v1")
+            self.assertTrue(row["current"])
+            self.assertEqual(row["title"], "Studio")
+            self.assertEqual(row["description"], "My note")
+            self.assertEqual(C._current_selection()["title"], "Studio")
+            self.assertEqual(Path(C._state_file()).read_bytes(), state)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                             {**original, "custom_name": "Studio", "custom_note": "My note"})
+            self.assertEqual((path.parent / "reference.mp3").read_bytes(), b"ID3")
+            self.assertEqual((path.parent / "reference.txt").read_text(), "private transcript")
+            result = self.apply(edit_voice={"voice_id": "v1", "custom_name": "  "})
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["voice"]["title"], original["title"])
+            self.assertEqual(result["voice"]["description"], "My note")
+            self.assertTrue(self.apply(edit_voice={"voice_id": "v1", "custom_note": ""})["ok"])
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), original)
+            self.assertEqual(notify.call_count, 3)
+            for edit in [
+                {"voice_id": "none", "custom_name": "Default"},
+                {"voice_id": "missing", "custom_note": "Missing"},
+                {"voice_id": "v1", "custom_name": "X" * 81},
+                {"voice_id": "v1", "custom_note": "X" * 501},
+                {"voice_id": "v1", "custom_name": None},
+                {"voice_id": "v1", "title": "Overwrite"},
+                {"voice_id": "v1"},
+                {"voice_id": "../v1", "custom_name": "Invalid"},
+            ]:
+                self.assertFalse(self.apply(edit_voice=edit)["ok"], edit)
+            self.assertFalse(self.apply(edit_voice={"voice_id": "v1", "custom_name": "New"}, seed=1)["ok"])
+            self.assertEqual(notify.call_count, 3)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), original)
+        self.discovery.assert_not_called()
+        self.store.patch_keys.assert_not_called()
+
+    def test_desktop_voice_metadata_route(self):
+        from dashboard import tts_voices
+        router = Mock()
+        routes = {}
+        router.post = lambda path: lambda fn: routes.setdefault(path, fn)
+        router.get = lambda path: lambda fn: routes.setdefault(path, fn)
+        tts_voices.setup(router, C)
+        self.assertTrue(routes["/voice_metadata"]({"id": "v2", "custom_name": "Narrator"})["ok"])
+        self.assertEqual(next(v for v in routes["/voices"]()["voices"] if v["id"] == "v2")["title"], "Narrator")
+        self.assertEqual(next(v for v in self.get("voices")["voices"] if v["id"] == "v2")["title"], "Narrator")
+        self.assertFalse(routes["/voice_metadata"]({"id": "none", "custom_name": "No"})["ok"])
+        self.discovery.assert_not_called()
+        self.assertIsNone(C._read_state())
 
     def test_batch_and_list(self):
         url = "http://127.0.0.1:9930/v1"

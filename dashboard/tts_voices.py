@@ -1,6 +1,6 @@
 """Voice catalog, voice ID selection, and local clone routes.
 
-Routes: GET /voices, POST /selected, POST /clone.
+Routes: GET /voices, POST /selected, POST /voice_metadata, POST /clone.
 """
 
 from __future__ import annotations
@@ -92,6 +92,10 @@ def setup(router, C) -> None:
     @router.post("/selected")
     def post_selected(payload: dict) -> dict:
         return C._select_voice(str((payload or {}).get("id") or "").strip())
+
+    @router.post("/voice_metadata")
+    def post_voice_metadata(payload: dict) -> dict:
+        return C._edit_voice(payload)
 
     @router.post("/clone")
     def post_clone(payload: dict) -> dict:
