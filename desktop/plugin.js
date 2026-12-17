@@ -29,7 +29,7 @@ import {
   useValue
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const ID = 'llamacpp-tts'
 
@@ -428,6 +428,26 @@ function nodeKey(url) {
   return (url || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '')
 }
 
+function refreshTtsQueries() {
+  queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-status'] })
+  queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
+  queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-models'] })
+}
+
+function openVoiceDialog() {
+  refreshTtsQueries()
+  $dialogOpen.set(true)
+}
+
+function useTtsChangeEvents() {
+  useEffect(() => {
+    // Hermes' public backend-to-Desktop event bridge. Never trust data in
+    // the event: just re-read this window's active profile.
+    const off = host.onEvent?.('plugin.llamacpp-tts.settings.changed', refreshTtsQueries)
+    return typeof off === 'function' ? off : undefined
+  }, [])
+}
+
 function VoiceDialog({ onClose }) {
   const t = usePluginI18n(ID)
   const busy = useValue($busy)
@@ -442,7 +462,7 @@ function VoiceDialog({ onClose }) {
   const statusQ = useQuery({
     queryKey: ['llamacpp-tts-status'],
     queryFn: () => CTX.rest('/status'),
-    refetchInterval: 15000
+    refetchInterval: 15000, refetchOnMount: "always"
   })
   const status = statusQ.data?.ok ? statusQ.data : null
   const settings = status?.settings
@@ -470,7 +490,7 @@ function VoiceDialog({ onClose }) {
   const fish = ready && chosen.profile === 'fish'
   const voicesQ = useQuery({
     queryKey: ['llamacpp-tts-voices'], queryFn: () => CTX.rest('/voices'),
-    enabled: fish, refetchInterval: 15000
+    enabled: fish, refetchInterval: 15000, refetchOnMount: "always"
   })
   const voices = voicesQ.data?.ok ? voicesQ.data : { voices: [], selected: {} }
 
@@ -982,6 +1002,7 @@ function VoiceDialog({ onClose }) {
 // ---------------------------------------------------------------- statusbar chip
 
 function Chip() {
+  useTtsChangeEvents()
   const t = usePluginI18n(ID)
   const phase = useValue($phase)
   const open = useValue($dialogOpen)
@@ -997,7 +1018,7 @@ function Chip() {
     : !available ? t('noModel')
     : selected?.mode === 'voice' ? selected.title || selected.id : t('defaultVoiceShort')
   return jsx(Tip, {
-    label: [t('chipTip'), status?.settings?.base_url, status?.settings?.model].filter(Boolean).join(' · '),
+    label: [t('chipTip'), status?.settings?.base_url, status?.settings?.model, status?.selection_file].filter(Boolean).join(' · '),
     children: jsxs('span', { className: 'inline-flex h-full items-center', children: [
       jsx('button', {
         className: cn(
@@ -1005,7 +1026,7 @@ function Chip() {
           'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
         ),
         type: 'button',
-        onClick: () => { haptic('tap'); $dialogOpen.set(!open) },
+        onClick: () => { haptic('tap'); if (open) $dialogOpen.set(false); else openVoiceDialog() },
         children: phase === 'synth'
           ? jsxs('span', { className: 'inline-flex items-center gap-1', children: [
               jsx('span', { children: '🎙' }),
@@ -1229,7 +1250,7 @@ export default {
         id: 'palette-settings',
         label: t.t('paletteSettings'),
         keywords: ['llamacpp', 'drama3', 'tts', 'voice', 'setting', '設定', '语音设置', '模型'],
-        run: () => { $dialogOpen.set(true) }
+        run: openVoiceDialog
       }
     })
   }

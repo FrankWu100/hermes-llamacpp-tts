@@ -17,12 +17,15 @@ def setup(router, C) -> None:
         tts = C._tts_cfg()
         provider = str(tts.get("provider") or "")
         settings = C._effective_settings()
+        router_state = C._probe_router(settings["base_url"], settings["model"])
+        snapshot = C._selection_snapshot()
         return {
             "ok": True,
             "api": API_VERSION,
             "provider": provider,
             "provider_is_llamacpp": provider == C.PLUGIN_NAME,
-            "router": C._probe_router(settings["base_url"], settings["model"]),
-            "selected": C._current_selection() if settings["profile"] == "fish" else {"mode": "none"},
+            "router": router_state,
+            "selected": snapshot["selected"] if settings["profile"] == "fish" else {"mode": "none"},
+            "selection_file": snapshot["selection_file"],
             "settings": settings,
         }

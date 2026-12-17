@@ -14,6 +14,7 @@ import hashlib
 import http.client
 import importlib.util
 import json
+import logging
 import os
 import re
 import sys
@@ -80,8 +81,8 @@ def _clone_root() -> str:
     return _voice_roots()[0]
 
 
-def _scan_voices() -> list[dict]:
-    return _impl()._catalog(_llamacpp_cfg())
+def _scan_voices(voice_id=None) -> list[dict]:
+    return _impl()._catalog(_llamacpp_cfg(), voice_id)
 
 
 def _state_file() -> str:
@@ -89,15 +90,28 @@ def _state_file() -> str:
 
 
 def _read_state() -> Optional[dict]:
-    path = _state_file()
-    if not os.path.isfile(path):
-        return None
     try:
-        with open(path, "rb") as fh:
+        with open(_state_file(), "rb") as fh:
             state = json.loads(fh.read().decode("utf-8-sig"))
-        return state if isinstance(state, dict) else None
-    except Exception:
+    except FileNotFoundError:
         return None
+    if (not isinstance(state, dict) or "voice_id" not in state
+            or (state["voice_id"] is not None and not isinstance(state["voice_id"], str))):
+        raise ValueError("Invalid voice selection state")
+    return state
+
+
+def _notify_change() -> None:
+    """Tell Desktop to re-read its own profile after a successful write."""
+    try:
+        from hermes_cli.plugin_events import broadcast_plugin_event
+    except ImportError:
+        return  # Older Hermes or an agent-only installation.
+    try:
+        broadcast_plugin_event(PLUGIN_NAME, "settings.changed", {})
+    except Exception:
+        # A notification is best effort; a disconnected client cannot undo a saved change.
+        logging.getLogger("llamacpp_tts").debug("Desktop change notification unavailable", exc_info=True)
 
 
 def _write_state(state: dict) -> None:
@@ -111,6 +125,7 @@ def _write_state(state: dict) -> None:
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
+    _notify_change()
 
 
 def _select_voice(vid: str, *, check_only=False) -> dict:
@@ -126,6 +141,8 @@ def _select_voice(vid: str, *, check_only=False) -> dict:
         selected = {"mode": "voice", "id": vid, "title": row["title"]}
     if not check_only:
         _write_state({"voice_id": selected.get("id")})
+        if _read_state() != {"voice_id": selected.get("id")}:
+            return {"ok": False, "kind": "write", "message": "Voice selection did not persist."}
     return {"ok": True, "selected": selected}
 
 
@@ -134,8 +151,14 @@ def _current_selection() -> dict:
     vid = (state or {}).get("voice_id")
     if not vid:
         return {"mode": "none"}
-    title = next((v["title"] for v in _scan_voices() if v["id"] == vid), vid)
+    title = next((v["title"] for v in _scan_voices(vid)), vid)
     return {"mode": "voice", "id": vid, "title": title}
+
+
+def _selection_snapshot() -> dict:
+    """Read the current profile's persisted selection without contacting the API node."""
+    return {"ok": True, "selected": _current_selection(),
+            "selection_file": str(Path(_state_file()).resolve())}
 
 
 # ------------------------------------------------------------- settings
@@ -193,6 +216,7 @@ def _save_settings(patch: dict) -> dict:
         saved = _read_raw_llamacpp()
         if saved is None or any(saved.get(k) != v for k, v in changes.items()):
             return {"ok": False, "kind": "write", "message": "Could not verify saved settings. Check status."}
+        _notify_change()
     return {"ok": True, "settings": _effective_settings()}
 
 

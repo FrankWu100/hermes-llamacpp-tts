@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import io
+import importlib.util
 import json
 import sys
 import tempfile
@@ -64,13 +65,18 @@ class AgentTools(unittest.TestCase):
         self.cfg["api_key"] = "secret-value"
         voices = self.get("voices")
         self.discovery.assert_not_called()
-        self.assertEqual(len(voices["voices"]), 3)
+        self.assertEqual(len(voices["voices"]), 4)
+        self.assertEqual(voices["voices"][0]["id"], "none")
+        self.assertTrue(voices["voices"][0]["current"])
+        self.assertFalse(voices["voices"][0]["requires_reference"])
         self.assertNotIn(str(self.root), str(voices))
         self.assertNotIn("private transcript", str(voices))
         self.assertNotIn("secret-value", str(self.get("status")))
         self.assertEqual(self.apply(voice_id="小安")["selected"]["id"], "v1")
         self.assertEqual(self.get("status")["selected"]["title"], "小安")
-        self.assertEqual(self.apply(voice_id="none")["selected"]["mode"], "none")
+        self.assertEqual([row["id"] for row in self.get("voices")["voices"] if row["current"]], ["v1"])
+        self.assertEqual(self.apply(voice_id="Default (no reference)")["selected"]["mode"], "none")
+        self.assertTrue(self.get("voices")["voices"][0]["current"])
         self.store.patch_keys.assert_not_called()
 
     def test_batch_and_list(self):
@@ -138,3 +144,45 @@ class AgentTools(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertNotIn("confidential", str(result))
         self.assertEqual(C._current_selection()["id"], "v1")
+
+    def test_saved_selection_notifies_desktop_in_same_profile(self):
+        from dashboard import tts_status
+        # Independent module instance, as used by the dashboard's plugin loader.
+        spec = importlib.util.spec_from_file_location("separate_dashboard_common", C.__file__)
+        desktop = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(desktop)
+        route = {}
+        router = Mock()
+        router.get = lambda path: lambda fn: route.setdefault(path, fn)
+        tts_status.setup(router, desktop)
+        observed = []
+        events = ModuleType("hermes_cli.plugin_events")
+
+        def broadcast(plugin, event, payload):
+            self.assertEqual((plugin, event, payload), ("llamacpp-tts", "settings.changed", {}))
+            observed.append(route["/status"]())
+
+        events.broadcast_plugin_event = Mock(side_effect=broadcast)
+        with patch.dict(sys.modules, {"hermes_cli.plugin_events": events}), \
+                patch.object(desktop, "_tts_cfg", return_value=self.config["tts"]), \
+                patch.object(desktop._impl(), "_home", return_value=C._impl()._home()):
+            first = self.apply(voice_id="v1")
+            self.assertTrue(first["ok"])
+            self.assertEqual(observed[-1]["selected"]["id"], "v1")
+            self.assertEqual(first["selection_file"], observed[-1]["selection_file"])
+            result = self.apply(voice_id="none")
+            self.assertTrue(result["ok"])
+            self.assertEqual(observed[-1]["selected"], {"mode": "none"})
+            self.assertEqual(result["selection_file"], observed[-1]["selection_file"])
+            self.assertEqual(events.broadcast_plugin_event.call_count, 2)
+            self.apply(voice_id="missing")
+            self.assertEqual(events.broadcast_plugin_event.call_count, 2)
+            self.assertTrue(self.apply(seed=37)["ok"])
+            self.assertEqual(observed[-1]["settings"]["seed"], 37)
+
+    def test_read_failure_does_not_report_default(self):
+        path = Path(C._state_file())
+        path.parent.mkdir(parents=True)
+        path.write_text("invalid json")
+        self.assertFalse(self.get("status")["ok"])
+        self.assertFalse(self.get("voices")["ok"])

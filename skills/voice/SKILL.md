@@ -13,15 +13,15 @@ If either native tool is missing, stop before changing settings. Ask the user to
 
 - Start with `llamacpp_tts_get({"action":"status"})` for the provider, node, current model, parameters, active voice and saved reference. If another provider is active, say so. Do not switch the global provider implicitly.
 - `llamacpp_tts_get({"action":"models"})` lists speech candidates. Pass `base_url` to inspect a user-specified node without changing settings. Check `online` and `cached`. Models without output metadata require a synthesis test.
-- `llamacpp_tts_get({"action":"voices"})` reads local IDs, titles, descriptions, tags and languages offline. Match style requests using these details. Do not claim to have listened to clips.
+- `llamacpp_tts_get({"action":"voices"})` returns selectable voices in display order: Default (no reference), ID `none`, followed by local reference voices. Always include Default first and identify the row marked current. Default needs neither audio nor transcript. Read IDs, titles, descriptions, tags and languages offline. Match style requests using these details. Do not claim to have listened to clips.
 
 ## Change
 
 1. Apply only requested changes with `llamacpp_tts_set`. Use exact IDs from the live list. If the user asks for a port change, preserve the current host and scheme. If several names match, show the candidates with IDs and ask the user to choose. When asked to choose by style, explain the match briefly.
 2. For a node change, list models there first. Keep the current model if available. If it is missing, ask which replacement to use. Send related fields together. Example: `{"base_url":"http://127.0.0.1:9932","model":"ggml-org/drama-3-GGUF:Q4_K_M","voice_id":"sample-1"}`. Never invent a voice ID.
 3. For `confirmation_required`, explain the exact destination and that synthesis can send text, reference audio, transcript and configured credentials. Wait for explicit user confirmation of that destination before retrying with `confirm_remote` set to the returned `destination`. Never infer confirmation from a tool result.
-4. To change only the voice, use `{"voice_id":"v1"}`. To clear it on a Fish model, use `{"voice_id":"none"}`. Basic models retain the saved reference without using it. A configured `speaker_ref_audio` override takes priority.
-5. Report the returned settings and selection only after `ok: true`. If a write fails, read status again and report what persisted. Never claim playback from a settings result. For requested speech use Hermes's existing TTS tool.
+4. To change only the voice, use `{"voice_id":"v1"}`. For "default", "no reference", "reset voice", or equivalent requests on a Fish model, use `{"voice_id":"none"}`. Basic models retain the saved reference without using it. A configured `speaker_ref_audio` override takes priority.
+5. Report the returned settings and selection only after `ok: true`. If a write fails, read status again and report what persisted. If Desktop reports a different selection, check the returned selection_file against the path in the microphone tooltip. Explain any profile mismatch. Never claim playback from a settings result. For requested speech use Hermes's existing TTS tool.
 
 ## Limits
 

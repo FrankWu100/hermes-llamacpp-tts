@@ -46,9 +46,21 @@ def _loopback(base):
         return host == "localhost"
 
 
-def _voices():
-    return [{**{k: row[k] for k in ("id", "title", "description", "tags", "languages")},
-             "has_transcript": bool(row["transcript"])} for row in C._scan_voices()]
+def _voices(saved=None):
+    saved = C._current_selection() if saved is None else saved
+    settings = C._effective_settings()
+    enabled = settings["profile"] == "fish" and not C._llamacpp_cfg().get("speaker_ref_audio")
+    rows = [{"id": "none", "title": "Default (no reference)",
+             "description": "Use the model's default speech without a reference audio clip.",
+             "tags": [], "languages": [], "requires_reference": False,
+             "has_transcript": False, "current": bool(enabled and saved["mode"] == "none"),
+             "selectable": bool(enabled)}]
+    rows.extend({**{k: row[k] for k in ("id", "title", "description", "tags", "languages")},
+                 "requires_reference": True, "has_transcript": bool(row["transcript"]),
+                 "current": bool(enabled and saved.get("id") == row["id"]),
+                 "selectable": bool(enabled and row["transcript"])}
+                for row in C._scan_voices())
+    return rows
 
 
 def _match(query, rows):
@@ -71,7 +83,8 @@ def _models(node):
 
 def _status(settings, node):
     cfg = C._llamacpp_cfg()
-    saved = C._current_selection()
+    snapshot = C._selection_snapshot()
+    saved = snapshot["selected"]
     active = saved
     if settings["profile"] == "basic":
         active = {"mode": "basic", "preset": (cfg.get("preset_voices") or {}).get(settings["model"])}
@@ -80,7 +93,8 @@ def _status(settings, node):
     return {"ok": True, "provider": C._tts_cfg().get("provider"), "settings": settings,
             "online": node["online"], "cached": node["cached"],
             "model_listed": any(m["id"] == settings["model"] for m in _models(node)),
-            "selected": active, "saved_reference": saved}
+            "selected": active, "saved_reference": saved,
+            "selection_file": snapshot["selection_file"]}
 
 
 def _get(args):
@@ -88,7 +102,9 @@ def _get(args):
     if action not in ("status", "voices", "models") or ("base_url" in args and action != "models"):
         return _fail("validation", "Use status, voices or models. Only models accepts base_url.")
     if action == "voices":
-        return {"ok": True, "voices": _voices(), "saved_reference": C._current_selection()}
+        snapshot = C._selection_snapshot()
+        return {"ok": True, "voices": _voices(snapshot["selected"]),
+                "saved_reference": snapshot["selected"], "selection_file": snapshot["selection_file"]}
     settings = C._effective_settings()
     base = _endpoint(args.get("base_url", settings["base_url"]))
     node = C._probe_router(base)

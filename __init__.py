@@ -33,7 +33,10 @@ def _home():
     try:
         from hermes_constants import get_hermes_home
     except ImportError:
-        return os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+        home = os.environ.get("HERMES_HOME")
+        if not home and os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+            home = os.path.join(os.environ["LOCALAPPDATA"], "hermes")
+        return home or os.path.expanduser("~/.hermes")
     return get_hermes_home()
 
 
@@ -64,13 +67,13 @@ def _model_profile(model, cfg):
     return "basic"
 
 
-def _catalog(cfg) -> list[dict]:
+def _catalog(cfg, voice_id=None) -> list[dict]:
     voices: dict[str, dict] = {}
     for root in _voice_roots(cfg):
         if not os.path.isdir(root):
             continue
         try:
-            entries = sorted(os.listdir(root))
+            entries = [voice_id] if voice_id else sorted(os.listdir(root))
         except OSError:
             continue
         for entry in entries:

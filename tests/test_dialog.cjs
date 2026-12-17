@@ -3,7 +3,8 @@ const fs = require('node:fs')
 const assert = require('node:assert/strict')
 const vm = require('node:vm')
 const source = fs.readFileSync(require.resolve('../desktop/plugin.js'), 'utf8')
-let index, items, applied, preview
+let index, items, applied, preview, eventHandler
+const invalidations = []
 const drafts = []
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
 const data = {
@@ -27,7 +28,10 @@ const {VoiceDialog: dialog, Chip} = vm.runInNewContext(source.slice(source.index
     if (!(id in drafts)) drafts[id] = value
     return [drafts[id], v => { drafts[id] = v }]
   },
-  useRef: () => ({}), useEffect: () => {}, useQuery: q => ({data: data[q.queryKey[0]]}),
+  useRef: () => ({}), useEffect: f => f(),
+  host: {onEvent: (name, handler) => { assert.equal(name, 'plugin.llamacpp-tts.settings.changed'); eventHandler = handler; return () => {} }},
+  queryClient: {invalidateQueries: ({queryKey}) => invalidations.push(queryKey[0])},
+  useQuery: q => ({data: data[q.queryKey[0]]}),
   useMutation: () => ({ mutate: p => { applied = p } }),
   Tip: 0, Dialog: 1, DialogContent: 2, DialogFooter: 3, DialogHeader: 4, DialogTitle: 5
 })
@@ -146,3 +150,19 @@ assert.deepEqual(preview, [null, 'Hello', false])
 assert.equal(status.selected.id, 'saved')
 assert(label('applyButton').disabled)
 console.log('Pending voice, WAV, stream, default and cancel previews passed')
+
+// A change notification invalidates the live queries without changing poll intervals.
+chip()
+assert.equal(typeof eventHandler, 'function')
+invalidations.length = 0
+eventHandler({payload: {}})
+assert.deepEqual(invalidations, ['llamacpp-tts-status', 'llamacpp-tts-voices', 'llamacpp-tts-models'])
+status.selected = {mode: 'none'}
+drafts.length = 0
+render()
+assert(chip().includes('defaultVoiceShort'))
+render()
+const defaultRow = items.find(p => p.onClick && Array.isArray(p.children)
+  && JSON.stringify(p.children[1]).includes('defaultVoice'))
+assert.equal(defaultRow.children[0].children, '●')
+console.log('Native event refresh and default voice UI passed')
