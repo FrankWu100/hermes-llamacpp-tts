@@ -20,6 +20,7 @@ import re
 import sys
 import tempfile
 import threading
+import traceback
 import urllib.request
 from pathlib import Path
 from typing import Any, Optional
@@ -238,6 +239,30 @@ def _effective_settings() -> dict:
     return out
 
 
+def _write_config_patch(changes: dict) -> None:
+    """Use Hermes' native writer; legacy compatibility is isolated here."""
+    keys = {f"tts.{PLUGIN_NAME}.{k}": v for k, v in changes.items()}
+    module_name = "hermes_cli.config_store"
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as exc:
+        if exc.name != module_name:
+            raise  # A missing dependency in a present module is not a legacy API.
+        module = None
+    store = getattr(module, "ConfigStore", None)
+    if callable(getattr(store, "active", None)) and callable(getattr(store, "patch_keys", None)):
+        store.active().patch_keys(set_keys=keys)
+        return  # Never retry a modern write failure using the legacy API.
+
+    # Hermes 0.23.4: use its native merge, preserve explicit keys and preflight
+    # the same managed/remote locks as its config-set command before any write.
+    from hermes_cli.config import _exit_if_key_managed, save_config
+    for key in keys:
+        _exit_if_key_managed(key, "set")
+    save_config({"tts": {PLUGIN_NAME: changes}}, merge_existing=True,
+                preserve_keys={tuple(key.split(".")) for key in keys})
+
+
 def _save_settings(patch: dict) -> dict:
     """Validate the entire patch before persisting it in one Hermes config update."""
 
@@ -259,10 +284,18 @@ def _save_settings(patch: dict) -> dict:
             return {"ok": False, "kind": "validation", "message": f"Invalid setting: {key}"}
         changes[key] = value
     if changes:
-        from hermes_cli.config_store import ConfigStore
-        ConfigStore.active().patch_keys(set_keys={f"tts.{PLUGIN_NAME}.{k}": v for k, v in changes.items()})
+        log = logging.getLogger("llamacpp_tts")
+        try:
+            _write_config_patch(changes)
+        except (Exception, SystemExit) as exc:
+            # Record the failing type and stack, not exception values that may
+            # contain credentials or raw YAML. Both Desktop and tools use this.
+            log.error("TTS settings write failed (%s)\n%s", type(exc).__name__,
+                      "".join(traceback.format_tb(exc.__traceback__)))
+            return {"ok": False, "kind": "write", "message": "Unable to update Hermes settings."}
         saved = _read_raw_llamacpp()
         if saved is None or any(saved.get(k) != v for k, v in changes.items()):
+            log.error("TTS settings write could not be verified")
             return {"ok": False, "kind": "write", "message": "Could not verify saved settings. Check status."}
         _notify_change()
     return {"ok": True, "settings": _effective_settings()}
