@@ -1,63 +1,41 @@
-# Drama-3 Local TTS for Hermes
+# llama.cpp TTS for Hermes
 
-A native local TTS provider for [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) powered by [Fish Audio Drama-3 GGUF](https://huggingface.co/ggml-org/drama-3-GGUF). Generate speech through a llama.cpp-compatible server, manage reference voices, and preview streaming audio from the optional Hermes Desktop interface.
+Choose a speech model from a llama.cpp-compatible API and use it for [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) speech synthesis. The optional Desktop dialog provides model selection and audio previews. The plugin bundles a `llamacpp-tts` skill for setup and troubleshooting.
 
-Local synthesis does not require a Fish Audio account or cloud API key. Online voice import is optional.
+| Model profile | Desktop controls | Speech request |
+|---|---|---|
+| Basic (default for unknown IDs) | Model, preview text, WAV playback, chunk size | `model`, `input`, `response_format: wav` and an optional named preset |
+| Fish | Basic controls plus reference voices, Add voice, Fish Audio import, streaming, frame budget and seed | Adds `n_predict` and `seed`, plus `speaker_ref_b64` and `speaker_ref_text` when using a reference |
 
-## Screenshots
-
-Open **Voice settings** from the microphone icon in the Hermes Desktop status bar.
-
-| New UI | Classic UI |
-|:---:|:---:|
-| <img src="docs/screenshots/new-status.webp" width="280" alt="New UI microphone status bar icon"> | <img src="docs/screenshots/classic-status.webp" width="280" alt="Classic UI microphone status bar icon"> |
-| <img src="docs/screenshots/new-settings.webp" width="400" alt="Voice settings in the New UI"> | <img src="docs/screenshots/classic-settings.webp" width="400" alt="Voice settings in the Classic UI"> |
-
-*Illustrative UI mockups based on actual screenshots; voice names, descriptions and the storage path are anonymized. Sample voices shown are not bundled with the plugin.*
-
-## Features
-
-**TTS engine**
-
-- Local speech synthesis through an OpenAI-compatible `/v1/audio/speech` endpoint.
-- Reference voice conditioning and sentence-aware text chunking.
-- Configurable model, generation frame budget, seed, and request parameters.
-
-**Optional desktop integration**
-
-- Status bar microphone icon and a settings dialog with a single Apply button.
-- Streaming audio previews that start playing before synthesis finishes, with WAV mode and automatic fallback when streaming is unsupported.
-- Local voice library, synthesized previews, and original reference audio playback.
-- Create reference voices using your own audio clips.
-- Look up public Fish Audio voices by ID or URL and import their preview audio and transcripts after confirming usage rights.
+The plugin recognizes Drama-3 and S2 Pro by model ID. [Drama-3 GGUF](https://huggingface.co/ggml-org/drama-3-GGUF) is the default. S2 Pro support is inferred from the request format and has not been tested on a live server. The server must implement the selected profile.
 
 ## Requirements
 
 - Hermes with plugin support.
-- A local llama.cpp or compatible server serving Drama-3 GGUF with the required speech synthesis API.
+- A local llama.cpp or compatible server providing `POST /v1/audio/speech` with WAV output.
 - Hermes Desktop for the optional settings dialog.
-- `ffmpeg` for audio normalization, reference playback conversion, and non-WAV delivery formats.
+- `ffmpeg` and `ffprobe` for clip import, reference playback conversion, and non-WAV delivery formats.
 
 ## Installation
 
-1. Copy this directory to `~/.hermes/plugins/drama3-local/` (or the corresponding directory under your Hermes home).
+1. Copy this directory to `~/.hermes/plugins/llamacpp-tts/` (or the corresponding directory under your Hermes home).
 2. Enable the plugin:
 
    ```bash
-   hermes plugins enable drama3-local
+   hermes plugins enable llamacpp-tts
    ```
 
-   Alternatively, add `drama3-local` to `plugins.enabled` in your Hermes configuration.
+   Alternatively, add `llamacpp-tts` to `plugins.enabled` in your Hermes configuration.
 3. For desktop integration, restart Hermes Desktop and enable **Capabilities → Plugins**. Desktop plugins are disabled by default.
 
 ## Quick Start
 
-Start a llama.cpp-compatible server with Drama-3 GGUF and make sure its `/v1/audio/speech` endpoint is available. The plugin connects to an existing server; it does not download models or launch the runtime.
+Start a llama.cpp-compatible server with a speech model and make sure its `/v1/audio/speech` endpoint is available. The plugin connects to an existing server; it does not download models or launch the runtime.
 
 ```yaml
 tts:
-  provider: drama3-local
-  drama3-local:
+  provider: llamacpp-tts
+  llamacpp-tts:
     base_url: http://127.0.0.1:9932
     model: ggml-org/drama-3-GGUF:Q4_K_M
 ```
@@ -67,49 +45,60 @@ Replace the example server address and model name with those used by your server
 You can also activate the provider from the CLI:
 
 ```bash
-hermes config set tts.provider drama3-local
+hermes config set tts.provider llamacpp-tts
 ```
 
-In Hermes Desktop:
+In Hermes Desktop, click 🎙 → **Voice settings**, enter the node URL and click **Test**. Choose a model, click **Apply**, then **Play**. The picker lists models from `GET /v1/models` with audio or unspecified output and keeps your configured model visible. A listed ID still needs a working speech endpoint.
 
-1. Click the microphone icon (🎙) to open **Voice settings**.
-2. Enter the server URL, select the model, and click **Test** to check the connection.
-3. Select a voice or leave **Default voice (no reference)** selected. Use ▶ to synthesize a preview or ♪ to listen to the reference audio.
-4. Choose **Stream** or **WAV** for previews, adjust synthesis settings, and click **Apply** to save your changes.
+Switching to Basic keeps your Fish selection on disk and excludes the clip, transcript and Fish parameters from speech requests. Switching back restores the selection. Only use a trusted node because it receives your input and any active reference.
+
+<details>
+<summary>Earlier Desktop screenshots (New UI and Classic)</summary>
+
+These anonymized examples show the earlier Fish layout. The plugin label and storage paths have changed. Basic mode hides the voice library.
+
+| New UI | Classic |
+|---|---|
+| ![New status](docs/screenshots/new-status.webp) | ![Classic status](docs/screenshots/classic-status.webp) |
+| ![New settings](docs/screenshots/new-settings.webp) | ![Classic settings](docs/screenshots/classic-settings.webp) |
+
+</details>
 
 ## Configuration
 
-Options under the `tts.drama3-local` namespace:
+Options under the `tts.llamacpp-tts` namespace:
 
 | Key | Default | Description |
 |---|---|---|
 | `base_url` | `http://127.0.0.1:9932` | Local TTS server URL; change it to match your server. |
 | `model` | `ggml-org/drama-3-GGUF:Q4_K_M` | Model ID as exposed by the server. |
-| `n_predict` | `2048` | Generation frame budget per chunk (512–3072). |
-| `seed` | `42` | Random seed. |
+| `n_predict` | `2048` | Fish generation frame budget per chunk (512–3072). |
+| `seed` | `42` | Fish random seed. |
 | `chunk_chars` | `200` | Text characters per chunk (40–500; 200 or fewer recommended for Chinese). |
 | `timeout` | `300` | Request timeout in seconds; allows for a cold model start. |
-| `voice_roots` | `<HERMES_HOME>/voices/drama3-local` | Voice storage directories; supports multiple paths. |
+| `voice_roots` | `<HERMES_HOME>/voices/llamacpp-tts` | Voice storage directories; supports multiple paths. |
 | `clone_root` | First voice root | Destination for cloned or imported voices. |
-| `extra_body` | — | Additional JSON fields merged into speech requests. |
+| `extra_body` | — | Additional Fish parameters. Core request fields take precedence. |
 
-Authenticated TTS servers can optionally use `tts.drama3-local.api_key` for speech requests. Leave it unset or empty for normal local use. This option is not used by Fish Audio voice imports; authenticated desktop server discovery is not supported.
+Authenticated TTS servers can optionally use `tts.llamacpp-tts.api_key` for speech requests. Leave it unset or empty for normal local use. This option is not used by Fish Audio voice imports; authenticated desktop server discovery is not supported.
+
+For custom router aliases, use exact IDs as keys. Both maps are optional.
+
+```yaml
+tts:
+  llamacpp-tts:
+    model_profiles:
+      my-drama-alias: fish
+      custom-speech: basic
+    preset_voices:
+      custom-speech: narrator
+```
 
 ## Voice Management
 
-Each local voice is stored in its own directory:
+The default directory is `<HERMES_HOME>/voices/llamacpp-tts/<voice_id>/`. Each voice contains one `reference.mp3` or `reference.wav`, a UTF-8 `reference.txt` transcript and `voice.json` metadata (title, description, tags, languages and source). Selection is stored by ID in `<HERMES_HOME>/plugin-data/llamacpp-tts/selected-voice.json`. This release uses a fresh namespace and library. Recreate voices in the new format. Existing folders are left untouched.
 
-```text
-<voice_root>/
-└── <voice_id>/
-    ├── reference.mp3
-    ├── reference.txt
-    └── model.json
-```
-
-- `reference.mp3`: reference audio.
-- `reference.txt`: matching transcript.
-- `model.json`: voice metadata, including title, description, and tags.
+Select a row and click **Apply** to save it. Use ▶ to synthesize a preview or ♪ to play the original clip.
 
 Use **Add voice** to create a reference voice from your own audio and matching transcript.
 
@@ -122,7 +111,7 @@ To import a public reference sample from Fish Audio, if you have the necessary p
 
 The plugin fetches public metadata and downloads the existing preview sample from the returned media URL. Public lookup and import currently work without a Fish Audio API key; access may change. Existing local voice directories are never overwritten.
 
-Imported voices record their source, the import time, and the user's rights acknowledgement in `model.json`. The off-platform license is recorded as unknown; acknowledgement is not independent verification of permission.
+Imported voices record their source, the import time, and the user's rights acknowledgement in `voice.json`. The off-platform license is recorded as unknown; acknowledgement is not independent verification of permission.
 
 ### Disclaimer & Responsible Use
 
@@ -130,12 +119,12 @@ This is an independent, unofficial project and is not affiliated with Fish Audio
 
 ## API Compatibility
 
-The local speech endpoint must support Drama-3 requests, including reference audio and transcript fields when using a selected voice.
+Use a server root URL or one ending in `/v1`. The Basic profile uses WAV only. Fish previews can also stream PCM.
 
 | Playback mode | Request parameters | Expected output |
 |---|---|---|
 | WAV | `response_format: wav` | WAV audio |
-| Streaming | `response_format: pcm`, `stream_format: audio` | 16-bit little-endian PCM, mono, 44.1 kHz |
+| Fish streaming | `response_format: pcm`, `stream_format: audio` | 16-bit little-endian PCM, mono, 44.1 kHz |
 
 The desktop preview falls back to WAV if the server rejects streaming. Other delivery formats can be produced locally with `ffmpeg`. Streaming latency depends on the model, hardware, and server load.
 
@@ -146,7 +135,8 @@ __init__.py          # Hermes TTS provider
 plugin.yaml          # Plugin manifest
 dashboard/           # Modular settings, voices, cloud import and preview backend
 desktop/plugin.js    # Desktop settings UI; no build step required
-tests/               # Standard-library regression tests
+skills/llamacpp-tts/ # Bundled setup and troubleshooting guide
+tests/               # Regression tests
 ```
 
 Frontend changes are hot-reloaded. To reload backend changes, disable and re-enable the plugin from **Capabilities → Plugins**.
@@ -155,4 +145,5 @@ Run the regression tests from the plugin directory:
 
 ```bash
 python -m unittest discover -s tests -v
+node tests/test_dialog.cjs
 ```

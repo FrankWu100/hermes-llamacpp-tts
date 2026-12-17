@@ -22,10 +22,11 @@ import re
 import shutil
 import tempfile
 import threading
+from contextvars import copy_context
 import time
 import uuid
 
-logger = logging.getLogger("drama3_local.preview")
+logger = logging.getLogger("llamacpp_tts.preview")
 
 _JOBS: dict[str, dict] = {}
 _JOBS_LOCK = threading.Lock()
@@ -50,8 +51,8 @@ def setup(router, C) -> None:
 
     def _run_preview_job(jid: str, text: str, voice_id, stream: bool) -> None:
         impl = C._impl()
-        provider = impl.Drama3LocalTTSProvider()
-        tmpdir = tempfile.mkdtemp(prefix="d3-preview-")
+        provider = impl.LlamaCppTTSProvider()
+        tmpdir = tempfile.mkdtemp(prefix="llamacpp-tts-preview-")
         out_path = os.path.join(tmpdir, "preview.wav")
         try:
             if stream:
@@ -74,7 +75,7 @@ def setup(router, C) -> None:
                         )
                     return
                 except impl.StreamNotSupported as exc:
-                    logger.info("drama3-local preview: %s — falling back to wav", exc)
+                    logger.info("llamacpp-tts preview: %s — falling back to wav", exc)
                     with _JOBS_LOCK:
                         job = _JOBS.get(jid)
                         if job is None:
@@ -100,7 +101,7 @@ def setup(router, C) -> None:
     @router.post("/preview")
     def post_preview(payload: dict) -> dict:
         payload = payload or {}
-        text = str(payload.get("text") or "").strip() or "哈囉,這是本地 Drama-3 的語音測試。"
+        text = str(payload.get("text") or "").strip() or "哈囉,這是本地 TTS 的語音測試。"
         text = text[:200]
         voice_id = payload.get("voice_id")
         voice_id = str(voice_id).strip() if voice_id is not None else None
@@ -122,7 +123,7 @@ def setup(router, C) -> None:
                 "stream": stream,
                 "buf": bytearray() if stream else None,
             }
-        threading.Thread(target=_run_preview_job, args=(jid, text, voice_id, stream), daemon=True).start()
+        threading.Thread(target=copy_context().run, args=(_run_preview_job, jid, text, voice_id, stream), daemon=True).start()
         return {"ok": True, "job": jid, "state": "running", "stream": stream}
 
     @router.get("/preview_job")

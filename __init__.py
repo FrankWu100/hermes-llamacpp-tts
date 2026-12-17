@@ -1,45 +1,4 @@
-"""Drama-3 local TTS provider for Hermes — llama.cpp / LMM Router OpenAI-compatible endpoint.
-
-Speaks Fish Audio's Drama-3 model **locally** through an OpenAI-compatible
-``POST {base_url}/v1/audio/speech`` endpoint (default: LlamaModelManager Router at
-``http://127.0.0.1:9932``). Stdlib only; ffmpeg is used solely to transcode the
-server's WAV output when the delivery target wants another container.
-
-Self-contained Python — no dependency on the older PowerShell scripts. The body
-fields, voice-state file and chunking limits stay compatible with them, so
-``dvoice``/VoiceManager interop keeps working when roots/state are shared.
-
-Config (``tts.drama3-local`` namespace — everything has a working default)::
-
-    tts:
-      provider: drama3-local
-      drama3-local:
-        base_url: http://127.0.0.1:9932      # any OpenAI-compatible TTS server
-        model: ggml-org/drama-3-GGUF:Q4_K_M  # the Fish model as served locally
-        api_key: ""                          # Bearer token; leave empty for local router
-        n_predict: 2048                      # 512..3072 — frame budget per chunk
-        seed: 42                             # 0..4294967295
-        chunk_chars: 200                     # 40..500 — sentence-aware split size
-        timeout: 300                         # seconds; a sleeping model can take ~30s to wake
-        voice_state_file: "%LOCALAPPDATA%/Drama3-Tools/selected-voice.json"
-        voice_roots: ["<HERMES_HOME>/voices/drama3-local"]  # plugin-owned default; override to point elsewhere
-        # Explicit reference-voice override (wins over the state file):
-        # speaker_ref_audio: C:/Users/Frank/voices/<id>/reference.mp3
-        # speaker_ref_text: "transcript..."        (or speaker_ref_text_file: path)
-        # Raw passthrough — merged into every request body, wins over the above:
-        # extra_body: {temperature: 0.7}
-
-Voice resolution order per call:
-
-1. ``voice`` kwarg (dispatcher passes top-level ``tts.voice``): a file path, a
-   voice-id directory under ``voice_roots`` (``<id>/reference.mp3`` + ``reference.txt``),
-   or ``"none"`` to force the model's default voice.
-2. Config ``speaker_ref_audio`` / ``speaker_ref_text[_file]``.
-3. ``voice_state_file`` (dvoice's selected-voice.json; ``Mode: none`` = default voice).
-4. Nothing → request without ``speaker_ref_*`` (server default voice).
-
-The server only emits WAV; non-wav targets are transcoded with ffmpeg.
-"""
+"""Hermes TTS provider for llama.cpp-compatible speech endpoints."""
 
 from __future__ import annotations
 
@@ -48,6 +7,7 @@ import json
 import logging
 import os
 import re
+from pathlib import Path
 import shutil
 import subprocess
 import urllib.error
@@ -59,7 +19,7 @@ try:  # plugin runtime always has Hermes importable; keep standalone probes work
 except ImportError:  # pragma: no cover
     TTSProvider = object  # type: ignore[assignment,misc]
 
-logger = logging.getLogger("drama3_local")
+logger = logging.getLogger("llamacpp_tts")
 
 
 class StreamNotSupported(RuntimeError):
@@ -67,21 +27,84 @@ class StreamNotSupported(RuntimeError):
 
 DEFAULT_BASE_URL = "http://127.0.0.1:9932"
 DEFAULT_MODEL = "ggml-org/drama-3-GGUF:Q4_K_M"
-DEFAULT_STATE_FILE = os.path.join("%LOCALAPPDATA%", "Drama3-Tools", "selected-voice.json")
 
 
-def _default_voice_root() -> str:
-    """Plugin-owned reference-voice storage under the Hermes home.
-
-    Self-contained by design: no dependency on ~/voices or the PowerShell-era
-    Documents/Voice folders. Point ``tts.drama3-local.voice_roots`` at your
-    own folders (e.g. the legacy ``~/voices``) to change the location."""
-    home = (os.environ.get("HERMES_HOME", "").strip()
-            or os.path.join(os.path.expanduser("~"), ".hermes"))
-    return os.path.join(home, "voices", "drama3-local")
+def _home():
+    try:
+        from hermes_constants import get_hermes_home
+    except ImportError:
+        return os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+    return get_hermes_home()
 
 
-DEFAULT_VOICE_ROOTS = (_default_voice_root(),)
+def _state_file():
+    return os.path.join(_home(), "plugin-data", "llamacpp-tts", "selected-voice.json")
+
+
+def _voice_roots(cfg):
+    roots = cfg.get("voice_roots") or []
+    if isinstance(roots, str):
+        roots = [roots]
+    paths = [_expand(p) for p in roots if str(p).strip()]
+    if not paths:
+        paths.append(os.path.join(_home(), "voices", "llamacpp-tts"))
+    if cfg.get("clone_root"):
+        paths.insert(0, _expand(cfg["clone_root"]))
+    return list(dict.fromkeys(paths))
+
+
+def _model_profile(model, cfg):
+    """Output modality alone does not establish support for speaker references."""
+    overrides = cfg.get("model_profiles")
+    override = overrides.get(model) if isinstance(overrides, dict) else None
+    if override in ("basic", "fish"):
+        return override
+    if re.search(r"(?<![a-z0-9])(?:drama[-_]?3|s2[-_]?pro)(?![a-z0-9])", model, re.I):
+        return "fish"
+    return "basic"
+
+
+def _catalog(cfg) -> list[dict]:
+    voices: dict[str, dict] = {}
+    for root in _voice_roots(cfg):
+        if not os.path.isdir(root):
+            continue
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry in voices or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", entry) or entry.lower() == "none":
+                continue
+            d = os.path.join(root, entry)
+            ref = next((os.path.join(d, n) for n in ("reference.mp3", "reference.wav")
+                        if os.path.isfile(os.path.join(d, n))), None)
+            if not ref:
+                continue
+            title, description, tags, languages = entry, "", [], []
+            meta = os.path.join(d, "voice.json")
+            if not os.path.isfile(meta):
+                continue
+            try:
+                with open(meta, "rb") as fh:
+                    j = json.loads(fh.read().decode("utf-8-sig"))
+                title = str(j.get("title") or entry)
+                description = str(j.get("description") or "")[:200]
+                tags = [str(t) for t in (j.get("tags") or [])][:10]
+                languages = [str(x) for x in (j.get("languages") or [])][:6]
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+            transcript = os.path.join(d, "reference.txt")
+            has_transcript = os.path.isfile(transcript)
+            voices[entry] = {
+                "id": entry, "title": title, "description": description,
+                "tags": tags, "languages": languages,
+                "audio": ref,
+                "transcript": transcript if has_transcript else None,
+            }
+    return sorted(voices.values(), key=lambda v: (v["title"] or v["id"]).lower())
+
+
 N_PREDICT_RANGE = (512, 3072)
 SEED_RANGE = (0, 4294967295)
 CHUNK_CHARS_RANGE = (40, 500)
@@ -91,7 +114,7 @@ SAMPLES_PER_TOKEN = 2048
 SAMPLE_RATE = 44100
 _FRAME_SLACK = 0.15
 
-# Sentence-boundary punctuation for chunk splitting (mirrors Split-Drama3Text).
+# Sentence-boundary punctuation for chunk splitting.
 _BOUNDARY = re.compile(r"[。！？!?；;\n]|\.(?=\s|$)")
 
 
@@ -100,14 +123,14 @@ def _expand(path: str) -> str:
 
 
 def _section() -> dict:
-    """The ``tts.drama3-local`` config namespace ({} when absent or unreadable)."""
+    """The ``tts.llamacpp-tts`` config namespace ({} when absent or unreadable)."""
     try:
         from hermes_cli.config import load_config
         cfg = load_config()
     except Exception:
         return {}
     tts = cfg.get("tts") if isinstance(cfg, dict) else None
-    sec = tts.get("drama3-local") if isinstance(tts, dict) else None
+    sec = tts.get("llamacpp-tts") if isinstance(tts, dict) else None
     return sec if isinstance(sec, dict) else {}
 
 
@@ -116,7 +139,7 @@ def _validated_int(cfg: dict, key: str, default: int, bounds: tuple[int, int]) -
     value = int(raw) if raw is not None else default
     lo, hi = bounds
     if not lo <= value <= hi:
-        raise ValueError(f"drama3-local: {key}={value} out of range ({lo}..{hi}) — fix tts.drama3-local.{key}")
+        raise ValueError(f"llamacpp-tts: {key}={value} out of range ({lo}..{hi}) — fix tts.llamacpp-tts.{key}")
     return value
 
 
@@ -125,7 +148,7 @@ def _validated_int(cfg: dict, key: str, default: int, bounds: tuple[int, int]) -
 def _wav_chunks(data: bytes):
     """Yield ``(name, payload)`` for each RIFF chunk; raise when not a WAV."""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
-        raise RuntimeError("drama3-local: server response is not a WAV file")
+        raise RuntimeError("llamacpp-tts: server response is not a WAV file")
     pos = 12
     while pos + 8 <= len(data):
         name = data[pos:pos + 4]
@@ -146,7 +169,7 @@ def _wav_pcm(data: bytes):
         elif name == b"data":
             pcm = payload
     if fmt is None or pcm is None or byte_rate <= 0:
-        raise RuntimeError("drama3-local: WAV missing fmt/data chunk or has zero byte rate")
+        raise RuntimeError("llamacpp-tts: WAV missing fmt/data chunk or has zero byte rate")
     return fmt, pcm, byte_rate
 
 
@@ -158,7 +181,7 @@ def _concat_wav(parts: list[bytes]) -> bytes:
         fmts.append(fmt)
         pcms.append(pcm)
     if any(f != fmts[0] for f in fmts[1:]):
-        raise RuntimeError("drama3-local: chunk WAV formats differ; cannot merge without ffmpeg")
+        raise RuntimeError("llamacpp-tts: chunk WAV formats differ; cannot merge without ffmpeg")
     pcm = b"".join(pcms)
     fmt = fmts[0]
     body = b"WAVE" + b"fmt " + len(fmt).to_bytes(4, "little") + fmt \
@@ -169,7 +192,7 @@ def _concat_wav(parts: list[bytes]) -> bytes:
 # ---------------------------------------------------------------- text chunking
 
 def _split_text(text: str, limit: int) -> list[str]:
-    """Sentence-aware split at <= *limit* chars (same rules as Split-Drama3Text)."""
+    """Sentence-aware split at <= *limit* chars."""
     chunks: list[str] = []
     rest = text.strip()
     while len(rest) > limit:
@@ -200,88 +223,86 @@ def _read_transcript(path: str) -> str:
 
 def _resolve_reference(cfg: dict, voice_kwarg: Optional[str]) -> tuple[Optional[bytes], Optional[str], str]:
     """Return ``(audio_bytes, transcript, source_label)``; ``(None, None, ...)`` = default voice."""
-    # 1. per-call voice kwarg
     voice = (voice_kwarg or "").strip()
     if voice.lower() == "none":
         return None, None, "voice=none"
     if voice:
-        candidate = _expand(voice)
-        if os.path.isfile(candidate):
-            audio_path = candidate
-            transcript_path = os.path.splitext(audio_path)[0] + ".txt"
-            if not os.path.isfile(transcript_path):
-                transcript_path = os.path.join(os.path.dirname(audio_path), "reference.txt")
-        else:
-            audio_path = None
-            for root in cfg.get("voice_roots") or DEFAULT_VOICE_ROOTS:
-                ref = os.path.join(_expand(root), voice, "reference.mp3")
-                if os.path.isfile(ref):
-                    audio_path = ref
-                    break
-            if audio_path is None:
-                raise RuntimeError(
-                    f"drama3-local: voice '{voice}' not found as a file or as <voice_root>/{voice}/reference.mp3 "
-                    f"(roots: {cfg.get('voice_roots') or DEFAULT_VOICE_ROOTS})")
-        transcript_path = os.path.splitext(audio_path)[0] + ".txt"
-        if not os.path.isfile(transcript_path):
-            sibling = os.path.join(os.path.dirname(audio_path), "reference.txt")
-            transcript_path = sibling if os.path.isfile(sibling) else transcript_path
-        if not os.path.isfile(transcript_path):
-            raise RuntimeError(f"drama3-local: no reference transcript next to {audio_path} (expected .txt/reference.txt)")
-        with open(audio_path, "rb") as fh:
-            return fh.read(), _read_transcript(transcript_path), f"voice:{voice}"
+        return _load_voice(cfg, voice)
 
     # 2. explicit config override
     ref_audio = cfg.get("speaker_ref_audio")
     if ref_audio:
         ref_audio = _expand(ref_audio)
         if not os.path.isfile(ref_audio):
-            raise RuntimeError(f"drama3-local: speaker_ref_audio not found: {ref_audio}")
+            raise RuntimeError(f"llamacpp-tts: speaker_ref_audio not found: {ref_audio}")
         text = cfg.get("speaker_ref_text")
         if not text:
             text_file = cfg.get("speaker_ref_text_file")
             if text_file:
                 text = _read_transcript(text_file)
         if not text or not str(text).strip():
-            raise RuntimeError("drama3-local: speaker_ref_audio needs speaker_ref_text or speaker_ref_text_file")
+            raise RuntimeError("llamacpp-tts: speaker_ref_audio needs speaker_ref_text or speaker_ref_text_file")
         with open(ref_audio, "rb") as fh:
             return fh.read(), str(text).strip(), "config:speaker_ref_audio"
 
-    # 3. dvoice state file
-    state_file = _expand(cfg.get("voice_state_file") or DEFAULT_STATE_FILE)
-    if os.path.isfile(state_file):
-        try:
-            with open(state_file, "rb") as fh:
-                state = json.loads(fh.read().decode("utf-8-sig"))
-        except Exception as exc:
-            raise RuntimeError(f"drama3-local: cannot parse voice state file {state_file}: {exc}") from exc
-        if str(state.get("Mode", "")).lower() == "none":
-            return None, None, "state:mode=none"
-        audio_path, transcript_path = state.get("Audio"), state.get("Transcript")
-        if not audio_path or not os.path.isfile(_expand(audio_path)):
-            raise RuntimeError(f"drama3-local: selected reference voice missing/incomplete ({audio_path}) — run dvoice to pick one")
-        if not transcript_path or not os.path.isfile(_expand(transcript_path)):
-            raise RuntimeError(f"drama3-local: selected reference transcript missing ({transcript_path}) — run dvoice to pick one")
-        with open(_expand(audio_path), "rb") as fh:
-            return fh.read(), _read_transcript(transcript_path), f"state:{state.get('Title') or state.get('Name') or state_file}"
-
-    return None, None, "default"
+    try:
+        with open(_state_file(), encoding="utf-8") as fh:
+            selected = json.load(fh)["voice_id"]
+    except FileNotFoundError:
+        return None, None, "default"
+    if not selected:
+        return None, None, "default"
+    return _load_voice(cfg, selected)
 
 
-# ---------------------------------------------------------------- provider
+def _load_voice(cfg, voice):
+    entry = next((v for v in _catalog(cfg) if v["id"] == voice), None)
+    if not entry or not entry["transcript"]:
+        raise RuntimeError(f"llamacpp-tts: missing or incomplete voice '{voice}'")
+    transcript = _read_transcript(entry["transcript"])
+    if not transcript:
+        raise RuntimeError("llamacpp-tts: empty reference transcript")
+    with open(entry["audio"], "rb") as fh:
+        return fh.read(), transcript, f"voice:{voice}"
 
-class Drama3LocalTTSProvider(TTSProvider):
-    """Fish Drama-3 GGUF served by a local llama.cpp-style OpenAI-compatible router."""
+
+def _speech_body(cfg, model, voice, stream=False):
+    body = {"model": model, "response_format": "wav"}
+    if _model_profile(model, cfg) == "basic":
+        if stream:
+            raise StreamNotSupported("Basic models use WAV")
+        presets = cfg.get("preset_voices")
+        if isinstance(presets, dict) and presets.get(model):
+            body["voice"] = str(presets[model])
+        return body, float("inf")
+
+    if stream:
+        body.update(response_format="pcm", stream_format="audio")
+    frames = _validated_int(cfg, "n_predict", 2048, N_PREDICT_RANGE)
+    body.update(n_predict=frames, seed=_validated_int(cfg, "seed", 42, SEED_RANGE))
+    audio, text, _ = _resolve_reference(cfg, voice)
+    if audio is not None:
+        body.update(speaker_ref_b64=base64.b64encode(audio).decode("ascii"), speaker_ref_text=text)
+    extra = cfg.get("extra_body")
+    if isinstance(extra, dict):
+        for key, value in extra.items():
+            if key not in ("voice", "stream_format", "input") and not key.startswith("speaker_ref"):
+                body.setdefault(key, value)
+    return body, frames * SAMPLES_PER_TOKEN / SAMPLE_RATE - _FRAME_SLACK
+
+
+class LlamaCppTTSProvider(TTSProvider):
+    """WAV synthesis and optional Fish reference-conditioned speech."""
 
     streams_pcm = False
 
     @property
     def name(self) -> str:
-        return "drama3-local"
+        return "llamacpp-tts"
 
     @property
     def display_name(self) -> str:
-        return "Drama-3 Local (llama.cpp router)"
+        return "llama.cpp TTS"
 
     def is_available(self) -> bool:
         # Never make network calls here (picker paints with it); the router is
@@ -297,32 +318,10 @@ class Drama3LocalTTSProvider(TTSProvider):
         }
 
     def list_voices(self) -> list:
-        """Offline voice list: state-file voice first, then <voice_root>/<id>/reference.mp3 dirs."""
-        out: list[dict] = []
-        seen: set[str] = set()
         cfg = _section()
-        state_file = _expand(cfg.get("voice_state_file") or DEFAULT_STATE_FILE)
-        if os.path.isfile(state_file):
-            try:
-                with open(state_file, "rb") as fh:
-                    state = json.loads(fh.read().decode("utf-8-sig"))
-                vid = str(state.get("Name") or state.get("Id") or "")
-                if vid and vid not in seen:
-                    seen.add(vid)
-                    out.append({"id": vid, "display": str(state.get("Title") or vid)})
-            except Exception:
-                pass
-        for root in cfg.get("voice_roots") or DEFAULT_VOICE_ROOTS:
-            root_dir = _expand(root)
-            if not os.path.isdir(root_dir):
-                continue
-            for entry in sorted(os.listdir(root_dir)):
-                if entry in seen:
-                    continue
-                if os.path.isfile(os.path.join(root_dir, entry, "reference.mp3")):
-                    seen.add(entry)
-                    out.append({"id": entry, "display": entry})
-        return out
+        if _model_profile(str(cfg.get("model") or DEFAULT_MODEL), cfg) == "basic":
+            return []
+        return [{"id": v["id"], "display": v["title"]} for v in _catalog(cfg) if v["transcript"]]
 
     @property
     def voice_compatible(self) -> bool:
@@ -345,10 +344,10 @@ class Drama3LocalTTSProvider(TTSProvider):
                 detail = exc.read().decode("utf-8", "replace")[:400]
             except Exception:
                 pass
-            raise RuntimeError(f"drama3-local: HTTP {exc.code} from {url}: {detail}") from None
+            raise RuntimeError(f"llamacpp-tts: HTTP {exc.code} from {url}: {detail}") from None
         except urllib.error.URLError as exc:
             raise RuntimeError(
-                f"drama3-local: cannot reach {url} ({exc.reason}) — is the LMM router running?") from None
+                f"llamacpp-tts: cannot reach {url} ({exc.reason}) — is the LMM router running?") from None
 
     def _post_stream(self, url: str, body: dict, api_key: str, timeout: float, on_bytes):
         """POST and consume an INCREMENTAL response (chunked pcm stream).
@@ -394,33 +393,15 @@ class Drama3LocalTTSProvider(TTSProvider):
         the router rejects the streaming request on the first chunk — callers
         may then fall back to plain wav synthesis."""
         if not text or not text.strip():
-            raise ValueError("drama3-local: empty text")
+            raise ValueError("llamacpp-tts: empty text")
         cfg = _section()
         base_url = str(cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
         url = base_url + ("" if base_url.endswith("/v1") else "/v1") + "/audio/speech"
         model = str(model or cfg.get("model") or DEFAULT_MODEL)
         api_key = str(cfg.get("api_key") or "").strip()
-        n_predict = _validated_int(cfg, "n_predict", 2048, N_PREDICT_RANGE)
-        seed = _validated_int(cfg, "seed", 42, SEED_RANGE)
         chunk_chars = _validated_int(cfg, "chunk_chars", 200, CHUNK_CHARS_RANGE)
         timeout = float(cfg.get("timeout") or 300)
-
-        audio_ref, ref_text, _source = _resolve_reference(cfg, voice)
-        body: dict[str, Any] = {
-            "model": model,
-            "response_format": "pcm",
-            "stream_format": "audio",
-            "n_predict": n_predict,
-            "seed": seed,
-        }
-        if audio_ref is not None:
-            body["speaker_ref_b64"] = base64.b64encode(audio_ref).decode("ascii")
-            body["speaker_ref_text"] = ref_text
-        extra_body = cfg.get("extra_body")
-        if isinstance(extra_body, dict):
-            body.update(extra_body)  # raw passthrough wins
-
-        frame_limit_s = n_predict * SAMPLES_PER_TOKEN / SAMPLE_RATE - _FRAME_SLACK
+        body, frame_limit_s = _speech_body(cfg, model, voice, stream=True)
         chunks = _split_text(text, chunk_chars)
         total_bytes = 0
         rate = SAMPLE_RATE
@@ -432,21 +413,21 @@ class Drama3LocalTTSProvider(TTSProvider):
             except urllib.error.HTTPError as exc:
                 if idx == 0 and exc.code in (400, 404, 405, 406, 415, 422, 500, 501):
                     raise StreamNotSupported(
-                        f"drama3-local: router rejected pcm/stream_format (HTTP {exc.code})") from None
+                        f"llamacpp-tts: router rejected pcm/stream_format (HTTP {exc.code})") from None
                 raise RuntimeError(
-                    f"drama3-local: HTTP {exc.code} from {url} during stream") from None
+                    f"llamacpp-tts: HTTP {exc.code} from {url} during stream") from None
             except urllib.error.URLError as exc:
                 raise RuntimeError(
-                    f"drama3-local: cannot reach {url} ({exc.reason}) — is the LMM router running?") from None
+                    f"llamacpp-tts: cannot reach {url} ({exc.reason}) — is the LMM router running?") from None
             seconds = nbytes / (rate * 2)  # mono 16-bit
             if seconds >= frame_limit_s:
                 raise RuntimeError(
-                    f"drama3-local: chunk reached the n_predict frame limit ({seconds:.1f}s >= {frame_limit_s:.1f}s) — "
-                    f"lower tts.drama3-local.chunk_chars or raise n_predict")
+                    f"llamacpp-tts: chunk reached the n_predict frame limit ({seconds:.1f}s >= {frame_limit_s:.1f}s) — "
+                    f"lower tts.llamacpp-tts.chunk_chars or raise n_predict")
             total_bytes += nbytes
         if total_bytes <= 0:
-            raise RuntimeError("drama3-local: stream produced no audio")
-        logger.info("drama3-local: streamed %d chunk(s), %d pcm bytes (%.1fs), model=%s",
+            raise RuntimeError("llamacpp-tts: stream produced no audio")
+        logger.info("llamacpp-tts: streamed %d chunk(s), %d pcm bytes (%.1fs), model=%s",
                     len(chunks), total_bytes, total_bytes / (rate * 2), model)
         return {"sample_rate": rate, "channels": 1, "bits": bits}
 
@@ -459,8 +440,8 @@ class Drama3LocalTTSProvider(TTSProvider):
         seconds = len(pcm) / byte_rate
         if seconds >= frame_limit_s:
             raise RuntimeError(
-                f"drama3-local: chunk reached the n_predict frame limit ({seconds:.1f}s >= {frame_limit_s:.1f}s) — "
-                f"lower tts.drama3-local.chunk_chars or raise n_predict")
+                f"llamacpp-tts: chunk reached the n_predict frame limit ({seconds:.1f}s >= {frame_limit_s:.1f}s) — "
+                f"lower tts.llamacpp-tts.chunk_chars or raise n_predict")
         return audio
 
     def synthesize(
@@ -469,39 +450,19 @@ class Drama3LocalTTSProvider(TTSProvider):
         format: str = "mp3", **extra: Any,
     ) -> str:
         if not text or not text.strip():
-            raise ValueError("drama3-local: empty text")
+            raise ValueError("llamacpp-tts: empty text")
         if speed is not None and float(speed) != 1.0:
-            logger.debug("drama3-local: local server does not accept speed=%s; ignoring", speed)
+            logger.debug("llamacpp-tts: local server does not accept speed=%s; ignoring", speed)
 
         cfg = _section()
         base_url = str(cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
         url = base_url + ("" if base_url.endswith("/v1") else "/v1") + "/audio/speech"
         model = str(model or cfg.get("model") or DEFAULT_MODEL)
         api_key = str(cfg.get("api_key") or "").strip()
-        n_predict = _validated_int(cfg, "n_predict", 2048, N_PREDICT_RANGE)
-        seed = _validated_int(cfg, "seed", 42, SEED_RANGE)
         chunk_chars = _validated_int(cfg, "chunk_chars", 200, CHUNK_CHARS_RANGE)
         timeout = float(cfg.get("timeout") or 300)
-
-        audio_ref, ref_text, voice_source = _resolve_reference(cfg, voice)
-        body: dict[str, Any] = {
-            "model": model,
-            "response_format": "wav",  # the local server only emits WAV
-            "n_predict": n_predict,
-            "seed": seed,
-        }
-        if audio_ref is not None:
-            body["speaker_ref_b64"] = base64.b64encode(audio_ref).decode("ascii")
-            body["speaker_ref_text"] = ref_text
-        extra_body = cfg.get("extra_body")
-        if isinstance(extra_body, dict):
-            body.update(extra_body)  # raw passthrough wins over everything above
-
-        frame_limit_s = n_predict * SAMPLES_PER_TOKEN / SAMPLE_RATE - _FRAME_SLACK
+        body, frame_limit_s = _speech_body(cfg, model, voice, stream=False)
         chunks = _split_text(text, chunk_chars)
-        logger.info("drama3-local: %d chunk(s), model=%s voice=%s n_predict=%s seed=%s",
-                    len(chunks), model, voice_source, n_predict, seed)
-
         parts = [self._synthesize_chunk(c, url, body, api_key, timeout, frame_limit_s) for c in chunks]
         wav = parts[0] if len(parts) == 1 else _concat_wav(parts)
 
@@ -515,9 +476,9 @@ class Drama3LocalTTSProvider(TTSProvider):
         ffmpeg = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
         if not ffmpeg:
             raise RuntimeError(
-                f"drama3-local: server emits WAV only, but the target is {target_ext} and ffmpeg was not found "
+                f"llamacpp-tts: server emits WAV only, but the target is {target_ext} and ffmpeg was not found "
                 f"— install ffmpeg or set tts.output_format to wav")
-        tmp_wav = output_path + ".drama3-src.wav"
+        tmp_wav = output_path + ".llamacpp-tts-src.wav"
         try:
             with open(tmp_wav, "wb") as fh:
                 fh.write(wav)
@@ -530,7 +491,7 @@ class Drama3LocalTTSProvider(TTSProvider):
                 [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", tmp_wav, *codec_args, output_path],
                 capture_output=True, text=True, timeout=120)
             if proc.returncode != 0 or not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
-                raise RuntimeError(f"drama3-local: ffmpeg transcode failed: {(proc.stderr or '').strip()[:300]}")
+                raise RuntimeError(f"llamacpp-tts: ffmpeg transcode failed: {(proc.stderr or '').strip()[:300]}")
         finally:
             if os.path.exists(tmp_wav):
                 os.remove(tmp_wav)
@@ -538,4 +499,5 @@ class Drama3LocalTTSProvider(TTSProvider):
 
 
 def register(ctx) -> None:
-    ctx.register_tts_provider(Drama3LocalTTSProvider())
+    ctx.register_tts_provider(LlamaCppTTSProvider())
+    ctx.register_skill("llamacpp-tts", Path(__file__).parent / "skills" / "llamacpp-tts" / "SKILL.md")

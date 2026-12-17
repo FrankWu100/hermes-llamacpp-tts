@@ -8,7 +8,7 @@ Bump API_VERSION whenever routes change.
 
 from __future__ import annotations
 
-API_VERSION = 4
+API_VERSION = 5
 
 
 def setup(router, C) -> None:
@@ -21,8 +21,8 @@ def setup(router, C) -> None:
             "ok": True,
             "api": API_VERSION,
             "provider": provider,
-            "provider_is_drama3": provider == C.PLUGIN_NAME,
+            "provider_is_llamacpp": provider == C.PLUGIN_NAME,
             "router": C._probe_router(settings["base_url"], settings["model"]),
-            "selected": C._current_selection(),
+            "selected": C._current_selection() if settings["profile"] == "fish" else {"mode": "none"},
             "settings": settings,
         }

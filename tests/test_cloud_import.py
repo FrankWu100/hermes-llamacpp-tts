@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 
-from dashboard import d3_cloud
+from dashboard import tts_cloud
 
 
 VOICE_ID = "a" * 32
@@ -50,7 +50,7 @@ class PublicCloudImportTests(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
         router = Router()
-        d3_cloud.setup(router, Common(str(self.root)))
+        tts_cloud.setup(router, Common(str(self.root)))
         self.lookup = router.routes["GET", "/cloud_model"]
         self.import_voice = router.routes["POST", "/cloud_import"]
         self.voice = {
@@ -80,7 +80,7 @@ class PublicCloudImportTests(unittest.TestCase):
         self.fail(f"Unexpected request: {url}")
 
     def test_anonymous_lookup_decodes_utf8_and_hides_signed_url(self):
-        with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
             result = self.lookup(VOICE_ID)
         self.assertTrue(result["ok"])
         self.assertEqual(result["voice"]["title"], "測試聲音")
@@ -90,29 +90,27 @@ class PublicCloudImportTests(unittest.TestCase):
 
     def test_anonymous_import_saves_audio_transcript_and_safe_metadata(self):
         with patch.dict(os.environ, {}, clear=True):
-            with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
+            with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
                 result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
         self.assertTrue(result["ok"])
         self.assertEqual(self.urls, [MODEL_URL, SAMPLE_URL])
         folder = self.root / VOICE_ID
         self.assertEqual((folder / "reference.mp3").read_bytes(), SAMPLE_AUDIO)
         self.assertEqual((folder / "reference.txt").read_text(encoding="utf-8-sig"), "你好")
-        metadata = json.loads((folder / "model.json").read_text(encoding="utf-8-sig"))
+        metadata = json.loads((folder / "voice.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(metadata["title"], "測試聲音")
-        self.assertEqual(metadata["source"], "web_preflight")
-        self.assertEqual(metadata["source_platform"], "fish.audio")
-        self.assertIs(metadata["licensed"], True)
+        self.assertEqual(metadata["source"]["type"], "fish.audio")
+        self.assertIs(metadata["source"]["licensed"], True)
+        self.assertEqual({p.name for p in folder.iterdir()}, {"voice.json", "reference.mp3", "reference.txt"})
         self.assertEqual(metadata["license"], "unknown")
         self.assertIs(metadata["rights_acknowledged"], True)
         imported_at = datetime.fromisoformat(metadata["imported_at"])
         self.assertEqual(imported_at.utcoffset(), timezone.utc.utcoffset(None))
         self.assertLess(abs((datetime.now(timezone.utc) - imported_at).total_seconds()), 60)
-        self.assertIn("not independently verified", (folder / "description.txt").read_text(encoding="utf-8-sig"))
         self.assertNotIn("signature", json.dumps(metadata))
-        self.assertNotIn("signature", (folder / "description.txt").read_text(encoding="utf-8-sig"))
 
     def test_import_requires_explicit_boolean_acknowledgement_before_network_or_disk(self):
-        with patch.object(d3_cloud.urllib.request, "urlopen") as opener:
+        with patch.object(tts_cloud.urllib.request, "urlopen") as opener:
             for extra in ({}, {"rights_acknowledged": False}, {"rights_acknowledged": None},
                           {"rights_acknowledged": "true"}, {"rights_acknowledged": 1}):
                 with self.subTest(extra=extra):
@@ -127,9 +125,9 @@ class PublicCloudImportTests(unittest.TestCase):
         folder.mkdir()
         original = folder / "reference.mp3"
         original.write_bytes(b"original")
-        original_metadata = folder / "model.json"
+        original_metadata = folder / "voice.json"
         original_metadata.write_text('{"id":"original"}', encoding="utf-8")
-        with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
             result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
         self.assertTrue(result["already_exists"])
         self.assertEqual(original.read_bytes(), b"original")
@@ -138,7 +136,7 @@ class PublicCloudImportTests(unittest.TestCase):
 
     def test_nonpublic_voice_is_not_lookupable_or_imported(self):
         self.voice["visibility"] = "private"
-        with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
             self.assertEqual(self.lookup(VOICE_ID)["kind"], "access")
             self.assertEqual(self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})["kind"], "access")
         self.assertEqual(self.urls, [MODEL_URL, MODEL_URL])
@@ -146,7 +144,7 @@ class PublicCloudImportTests(unittest.TestCase):
 
     def test_takedown_voice_is_not_imported(self):
         self.voice["dmca_taken_down"] = True
-        with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=self.respond):
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
             self.assertEqual(self.lookup(VOICE_ID)["kind"], "takedown")
             self.assertEqual(self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})["kind"], "takedown")
         self.assertFalse((self.root / VOICE_ID).exists())
@@ -155,21 +153,21 @@ class PublicCloudImportTests(unittest.TestCase):
         for code in (401, 403):
             with self.subTest(code=code):
                 error = urllib.error.HTTPError(MODEL_URL, code, "Denied", {}, None)
-                with patch.object(d3_cloud.urllib.request, "urlopen", side_effect=error):
+                with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=error):
                     for result in (self.lookup(VOICE_ID), self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})):
                         self.assertFalse(result["ok"])
                         self.assertEqual(result["kind"], "access")
                         self.assertNotIn("key", result["message"].lower())
 
     def test_invalid_id_never_calls_network(self):
-        with patch.object(d3_cloud.urllib.request, "urlopen") as opener:
+        with patch.object(tts_cloud.urllib.request, "urlopen") as opener:
             self.assertEqual(self.lookup("invalid")["kind"], "validation")
             self.assertEqual(self.import_voice({"id": "invalid"})["kind"], "validation")
         opener.assert_not_called()
 
     def test_invalid_audio_does_not_leave_new_voice_folder(self):
         with patch.object(
-            d3_cloud.urllib.request, "urlopen",
+            tts_cloud.urllib.request, "urlopen",
             side_effect=[io.BytesIO(json.dumps(self.voice).encode()), io.BytesIO(b"not audio")],
         ):
             result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})

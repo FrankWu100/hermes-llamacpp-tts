@@ -59,7 +59,7 @@ def setup(router, C) -> None:
         # a fake-success toast with values that snap back on the next refetch.
         # Unreadable config → skip verification rather than emit false errors.
         if not errors:
-            on_disk = C._read_raw_drama3()
+            on_disk = C._read_raw_llamacpp()
             if on_disk is not None:
                 numeric = set(C._SETTING_RANGES) | {"timeout"}
                 for key, want in payload.items():

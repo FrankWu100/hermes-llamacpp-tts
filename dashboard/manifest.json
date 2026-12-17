@@ -1,7 +1,7 @@
 {
-  "name": "drama3-local",
-  "label": "Drama-3 Local Voice",
-  "description": "Voice picker, preview synthesis and settings UI for the local Drama-3 TTS provider (drama3-local plugin).",
+  "name": "llamacpp-tts",
+  "label": "llama.cpp TTS",
+  "description": "Choose a speech model, preview audio and manage compatible reference voices.",
   "icon": "AudioLines",
   "api": "plugin_api.py"
 }

@@ -1,4 +1,4 @@
-"""Voice catalog, dvoice-compatible selection, and local clone routes.
+"""Voice catalog, voice ID selection, and local clone routes.
 
 Routes: GET /voices, POST /selected, POST /clone.
 """
@@ -6,7 +6,6 @@ Routes: GET /voices, POST /selected, POST /clone.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
 import re
@@ -67,7 +66,7 @@ def setup(router, C) -> None:
             if not ffmpeg:
                 return {"ok": False, "kind": "io",
                         "message": "ffmpeg not found — cannot transcode the sample to wav"}
-            tmpdir = tempfile.mkdtemp(prefix="d3-sample-")
+            tmpdir = tempfile.mkdtemp(prefix="llamacpp-tts-sample-")
             try:
                 wav_path = os.path.join(tmpdir, "sample.wav")
                 proc = subprocess.run(
@@ -96,7 +95,7 @@ def setup(router, C) -> None:
         if not vid:
             return {"ok": False, "kind": "bad_request", "message": "id is required (voice id or 'none')"}
         if vid.lower() == "none":
-            C._write_state({"Mode": "none"})
+            C._write_state({"voice_id": None})
             return {"ok": True, "selected": {"mode": "none"}}
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", vid):
             return {"ok": False, "kind": "bad_request", "message": f"invalid voice id: {vid!r}"}
@@ -107,16 +106,7 @@ def setup(router, C) -> None:
         if not voice.get("transcript"):
             return {"ok": False, "kind": "incomplete_voice",
                     "message": f"voice '{voice['title']}' has no reference transcript (reference.txt)"}
-        with open(voice["audio"], "rb") as fh:
-            sha = hashlib.sha256(fh.read()).hexdigest()
-        C._write_state({
-            "Id": sha,
-            "Name": vid,
-            "Title": voice["title"],
-            "Label": f"{voice['title']} [{voice['audio']}]",
-            "Audio": voice["audio"],
-            "Transcript": voice["transcript"],
-        })
+        C._write_state({"voice_id": vid})
         return {"ok": True, "selected": {"mode": "voice", "id": vid, "title": voice["title"]}}
 
     @router.post("/clone")
@@ -124,7 +114,7 @@ def setup(router, C) -> None:
         """Create a reference voice from a user-supplied clip + transcript.
 
         Writes the standard voice-folder convention (``<root>/<id>/reference.mp3``
-        + ``reference.txt`` + ``model.json`` + ``description.txt``) into the
+        + ``reference.txt`` + ``voice.json``) into the
         plugin's own storage (or ``clone_root``). Audio is normalized to
         44.1kHz mp3 via ffmpeg (reference clips preferably ≤30s)."""
         payload = payload or {}
@@ -159,7 +149,7 @@ def setup(router, C) -> None:
             return {"ok": False, "kind": "io", "message": f"cannot create {root}: {exc}"}
         vid = uuid.uuid4().hex
         vdir = os.path.join(root, vid)
-        tmpdir = tempfile.mkdtemp(prefix="d3-clone-")
+        tmpdir = tempfile.mkdtemp(prefix="llamacpp-tts-clone-")
         try:
             src = os.path.join(tmpdir, "source_audio")
             with open(src, "wb") as fh:
@@ -189,26 +179,14 @@ def setup(router, C) -> None:
             model = {
                 "id": vid, "title": title, "description": description,
                 "tags": ["local", "clone"], "languages": [],
-                "source": "local-clone", "author": "local", "state": "ready",
+                "source": {"type": "local"},
                 "created_at": now, "updated_at": now,
             }
-            with open(os.path.join(vdir, "model.json"), "wb") as fh:
+            with open(os.path.join(vdir, "voice.json"), "wb") as fh:
                 fh.write(json.dumps(model, ensure_ascii=False, indent=2).encode("utf-8"))
-            desc_txt = (f"Name: {title}\nID: {vid}\nAuthor: local-clone\n\n"
-                        f"Description:\n{description or '(none)'}\n\nTags: local, clone\n")
-            with open(os.path.join(vdir, "description.txt"), "wb") as fh:
-                fh.write(desc_txt.encode("utf-8"))
-
             selected = False
             if payload.get("select"):
-                with open(ref_mp3, "rb") as fh:
-                    sha = hashlib.sha256(fh.read()).hexdigest()
-                C._write_state({
-                    "Id": sha, "Name": vid, "Title": title,
-                    "Label": f"{title} [{ref_mp3}]",
-                    "Audio": ref_mp3,
-                    "Transcript": os.path.join(vdir, "reference.txt"),
-                })
+                C._write_state({"voice_id": vid})
                 selected = True
             return {
                 "ok": True, "selected": selected, "root": root,

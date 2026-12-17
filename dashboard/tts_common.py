@@ -1,7 +1,7 @@
-"""Shared helpers for the drama3-local dashboard backend.
+"""Shared helpers for the llamacpp-tts dashboard backend.
 
 Loaded by ``plugin_api.py`` through importlib under the tracked name
-``hermes_dashboard_plugin_drama3-local_d3_common`` — the gateway remount
+``hermes_dashboard_plugin_llamacpp-tts_tts_common`` — the gateway remount
 (``hermes_cli.web_server_plugin_remount``) pops every module with that prefix
 whose file lives in the dashboard directory, so toggling the plugin always
 re-imports fresh code. Never import these siblings by bare name (sys.path):
@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
-PLUGIN_NAME = "drama3-local"
+PLUGIN_NAME = "llamacpp-tts"
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,16 +32,16 @@ _STATE_LOCK = threading.Lock()
 
 
 def _impl():
-    """Load the agent-side plugin module (drama3-local/__init__.py) once, privately."""
+    """Load the agent-side plugin module (llamacpp-tts/__init__.py) once, privately."""
     global _IMPL
     if _IMPL is not None:
         return _IMPL
     with _IMPL_LOCK:
         if _IMPL is None:
-            name = "drama3_local_dashboard_impl"
+            name = "llamacpp_tts_dashboard_impl"
             spec = importlib.util.spec_from_file_location(name, ROOT / "__init__.py")
             if spec is None or spec.loader is None:
-                raise RuntimeError(f"drama3-local: cannot load {ROOT / '__init__.py'}")
+                raise RuntimeError(f"llamacpp-tts: cannot load {ROOT / '__init__.py'}")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             _IMPL = module
@@ -62,74 +62,27 @@ def _tts_cfg() -> dict:
     return tts if isinstance(tts, dict) else {}
 
 
-def _drama3_cfg() -> dict:
-    sec = _tts_cfg().get("drama3-local")
+def _llamacpp_cfg() -> dict:
+    sec = _tts_cfg().get("llamacpp-tts")
     return sec if isinstance(sec, dict) else {}
 
 
 # ------------------------------------------------------------- catalog / selection
 
 def _voice_roots() -> list[str]:
-    """Configured ``voice_roots`` or the plugin-owned default
-    (``<HERMES_HOME>/voices/drama3-local`` — defined in ``__init__.py``)."""
-    impl = _impl()
-    roots = _drama3_cfg().get("voice_roots") or impl.DEFAULT_VOICE_ROOTS
-    return [_expand(r) for r in roots if str(r).strip()]
+    return _impl()._voice_roots(_llamacpp_cfg())
 
 
 def _clone_root() -> str:
-    """Where cloned / cloud-fetched voices land: ``tts.drama3-local.clone_root``
-    if set, else the first voice root (plugin-owned storage by default)."""
-    cfg_root = str(_drama3_cfg().get("clone_root") or "").strip()
-    if cfg_root:
-        return _expand(cfg_root)
-    roots = _voice_roots()
-    if roots:
-        return roots[0]
-    return _expand(str(_impl().DEFAULT_VOICE_ROOTS[0]))
+    return _voice_roots()[0]
 
 
 def _scan_voices() -> list[dict]:
-    voices: dict[str, dict] = {}
-    for root in _voice_roots():
-        if not os.path.isdir(root):
-            continue
-        try:
-            entries = sorted(os.listdir(root))
-        except OSError:
-            continue
-        for entry in entries:
-            if entry in voices:
-                continue
-            d = os.path.join(root, entry)
-            ref = os.path.join(d, "reference.mp3")
-            if not os.path.isfile(ref):
-                continue
-            title, description, tags, languages = entry, "", [], []
-            meta = os.path.join(d, "model.json")
-            if os.path.isfile(meta):
-                try:
-                    with open(meta, "rb") as fh:
-                        j = json.loads(fh.read().decode("utf-8-sig"))
-                    title = str(j.get("title") or entry)
-                    description = str(j.get("description") or "")[:200]
-                    tags = [str(t) for t in (j.get("tags") or [])][:10]
-                    languages = [str(x) for x in (j.get("languages") or [])][:6]
-                except Exception:
-                    pass
-            transcript = os.path.join(d, "reference.txt")
-            has_transcript = os.path.isfile(transcript)
-            voices[entry] = {
-                "id": entry, "title": title, "description": description,
-                "tags": tags, "languages": languages,
-                "audio": ref,
-                "transcript": transcript if has_transcript else None,
-            }
-    return sorted(voices.values(), key=lambda v: (v["title"] or v["id"]).lower())
+    return _impl()._catalog(_llamacpp_cfg())
 
 
 def _state_file() -> str:
-    return _expand(_drama3_cfg().get("voice_state_file") or _impl().DEFAULT_STATE_FILE)
+    return _impl()._state_file()
 
 
 def _read_state() -> Optional[dict]:
@@ -156,12 +109,11 @@ def _write_state(state: dict) -> None:
 
 def _current_selection() -> dict:
     state = _read_state()
-    if state is None:
-        return {"mode": "unknown"}
-    if str(state.get("Mode", "")).lower() == "none":
+    vid = (state or {}).get("voice_id")
+    if not vid:
         return {"mode": "none"}
-    vid = str(state.get("Name") or state.get("Id") or "")
-    return {"mode": "voice", "id": vid, "title": str(state.get("Title") or vid)}
+    title = next((v["title"] for v in _scan_voices() if v["id"] == vid), vid)
+    return {"mode": "voice", "id": vid, "title": title}
 
 
 # ------------------------------------------------------------- settings
@@ -172,7 +124,7 @@ _SETTING_STR_MAX = {"base_url": 300, "model": 200}
 
 
 def _effective_settings() -> dict:
-    cfg = _drama3_cfg()
+    cfg = _llamacpp_cfg()
     out: dict[str, Any] = {}
     for key, default in _SETTING_DEFAULTS.items():
         raw = cfg.get(key)
@@ -189,6 +141,7 @@ def _effective_settings() -> dict:
     impl = _impl()
     out["base_url"] = str(cfg.get("base_url") or impl.DEFAULT_BASE_URL)
     out["model"] = str(cfg.get("model") or impl.DEFAULT_MODEL)
+    out["profile"] = impl._model_profile(out["model"], cfg)
     return out
 
 
@@ -202,7 +155,7 @@ def _write_setting(key: str, value: Any) -> Optional[str]:
     return None
 
 
-def _read_raw_drama3() -> Optional[dict]:
+def _read_raw_llamacpp() -> Optional[dict]:
     """Ground truth for write verification: parse config.yaml straight from
     disk (bypasses any store cache). ``None`` = unreadable, so the caller
     skips verification instead of crying wolf; dict = ground truth."""
@@ -223,18 +176,17 @@ def _read_raw_drama3() -> Optional[dict]:
 # ------------------------------------------------------------- router health
 
 def _probe_router(base_url: str, model: str) -> dict:
-    base = base_url.rstrip("/")
+    base = base_url.rstrip("/").removesuffix("/v1")
     out = {"base_url": base, "online": False, "model": model, "model_state": ""}
     try:
         with urllib.request.urlopen(f"{base}/health", timeout=2) as resp:
             out["online"] = resp.status == 200
     except Exception:
-        return out
-    if not out["online"]:
-        return out
+        pass  # A compatible speech server may omit /health.
     try:
         with urllib.request.urlopen(f"{base}/v1/models", timeout=3) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
+        out["online"] = True
         for item in (data.get("data") or []):
             if str(item.get("id")) == model:
                 out["model_state"] = str((item.get("status") or {}).get("value") or "")

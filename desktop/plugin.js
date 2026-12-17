@@ -1,11 +1,11 @@
 /**
- * Drama-3 Local Voice — desktop UI for the drama3-local TTS plugin.
+ * llama.cpp TTS — desktop UI for the llamacpp-tts TTS plugin.
  *
  * Contributes: a statusbar chip that opens a settings DIALOG (API node +
  * model picker, voice catalog with preview, synthesis parameters) and ⌘K
  * commands (quick preview / open settings). No dock pane — the dialog keeps
  * the right column free.
- * Backend: dashboard/plugin_api.py at /api/plugins/drama3-local/.
+ * Backend: dashboard/plugin_api.py at /api/plugins/llamacpp-tts/.
  *
  * Plain ESM, loaded uncompiled — jsx() calls, no JSX syntax.
  */
@@ -31,7 +31,7 @@ import {
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useRef, useState } from 'react'
 
-const ID = 'drama3-local'
+const ID = 'llamacpp-tts'
 
 /** Set in register(); components below close over it. */
 let CTX = null
@@ -55,9 +55,7 @@ const RPC_TIMEOUT_MS = 35000
  *  hot-reloads on save but the gateway only re-imports the backend on a
  *  plugin toggle — when the running gateway is older the dialog warns
  *  instead of mystery-404ing on newer features. */
-const BACKEND_API_MIN = 2
-// Older backends accepted imports without a rights acknowledgement.
-const CLOUD_IMPORT_API_MIN = 4
+const BACKEND_API_MIN = 5
 
 const FISH_VOICE_LIBRARY = 'https://fish.audio/app/voice-library/'
 const FISH_TERMS = 'https://fish.audio/terms/'
@@ -67,12 +65,12 @@ const FISH_TERMS = 'https://fish.audio/terms/'
  *  webkit scrollbar styling, so overflow boxes look unscrollable. */
 function ensureScrollCss() {
   try {
-    if (typeof document === 'undefined' || document.getElementById('d3-plugin-css')) return
+    if (typeof document === 'undefined' || document.getElementById('llamacpp-tts-plugin-css')) return
     const s = document.createElement('style')
-    s.id = 'd3-plugin-css'
-    s.textContent = '.d3-scroll::-webkit-scrollbar{width:8px;height:8px}'
-      + '.d3-scroll::-webkit-scrollbar-thumb{background:var(--ui-stroke-secondary,#888);border-radius:4px}'
-      + '.d3-scroll::-webkit-scrollbar-track{background:transparent}'
+    s.id = 'llamacpp-tts-plugin-css'
+    s.textContent = '.llamacpp-tts-scroll::-webkit-scrollbar{width:8px;height:8px}'
+      + '.llamacpp-tts-scroll::-webkit-scrollbar-thumb{background:var(--ui-stroke-secondary,#888);border-radius:4px}'
+      + '.llamacpp-tts-scroll::-webkit-scrollbar-track{background:transparent}'
     document.head.appendChild(s)
   } catch (err) { /* cosmetic only */ }
 }
@@ -230,7 +228,6 @@ async function previewVoiceStream(voiceId, text) {
       host.notify({ kind: 'error', message: (res && res.message) || 'preview failed' })
       return
     }
-    if (res.audio_b64) { player.stop(); $phase.set('playing'); playBase64(res.audio_b64, () => $phase.set('idle')); return }  // legacy backend ignores stream
     let offset = 0
     let fallbackNotified = false
     const deadline = Date.now() + PREVIEW_DEADLINE_MS
@@ -295,7 +292,6 @@ async function previewVoice(voiceId, text, stream) {
       host.notify({ kind: 'error', message: (res && res.message) || 'preview failed' })
       return
     }
-    if (res.audio_b64) { $phase.set('playing'); playBase64(res.audio_b64, () => $phase.set('idle')); return }  // legacy sync backend (pre-job API)
     const deadline = Date.now() + PREVIEW_DEADLINE_MS
     for (;;) {
       await new Promise((r) => setTimeout(r, PREVIEW_POLL_MS))
@@ -439,20 +435,23 @@ function VoiceDialog({ onClose }) {
   const [nodeDraft, setNodeDraft] = useState(null)
   const [paramsDraft, setParamsDraft] = useState(null)
 
-  const voicesQ = useQuery({ queryKey: ['d3-voices'], queryFn: () => CTX.rest('/voices') })
   const statusQ = useQuery({
-    queryKey: ['d3-status'],
+    queryKey: ['llamacpp-tts-status'],
     queryFn: () => CTX.rest('/status'),
     refetchInterval: 15000
   })
   const modelsQ = useQuery({
-    queryKey: ['d3-models', probeUrl],
+    queryKey: ['llamacpp-tts-models', probeUrl],
     queryFn: () => CTX.rest(probeUrl ? `/models?base_url=${encodeURIComponent(probeUrl)}` : '/models')
   })
 
-  const voices = (voicesQ.data && voicesQ.data.ok) ? voicesQ.data : null
   const status = (statusQ.data && statusQ.data.ok) ? statusQ.data : null
   const settings = status ? status.settings : null
+  const voicesQ = useQuery({
+    queryKey: ['llamacpp-tts-voices'], queryFn: () => CTX.rest('/voices'),
+    enabled: settings?.profile === 'fish'
+  })
+  const voices = voicesQ.data?.ok ? voicesQ.data : { voices: [], selected: {} }
   const modelsData = (modelsQ.data && modelsQ.data.ok) ? modelsQ.data : null
 
   useEffect(() => {
@@ -496,9 +495,9 @@ function VoiceDialog({ onClose }) {
         }
         setPendingVoice(undefined)
         setProbeUrl(null)
-        queryClient.invalidateQueries({ queryKey: ['d3-status'] })
-        queryClient.invalidateQueries({ queryKey: ['d3-models'] })
-        queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
+        queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-status'] })
+        queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-models'] })
+        queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
         host.notify({ kind: 'info', message: t('applyDone') })
       } else {
         host.notify({ kind: 'error', message: (res && res.message) || 'apply failed' })
@@ -543,8 +542,8 @@ function VoiceDialog({ onClose }) {
         setPendingVoice(undefined)  // a select-after clone changed the committed selection
         setCloneTitle(''); setCloneTranscript(''); setCloneDesc(''); setCloneFile(null)
         if (cloneFileRef.current) cloneFileRef.current.value = ''
-        queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
-        queryClient.invalidateQueries({ queryKey: ['d3-status'] })
+        queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
+        queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-status'] })
       } else {
         host.notify({ kind: 'error', message: (res && res.message) || 'clone failed' })
       }
@@ -580,7 +579,7 @@ function VoiceDialog({ onClose }) {
       if (rightsAcknowledged !== true) throw new Error(t('cloudRightsConfirm'))
       return CTX.rest('/cloud_import', {
         method: 'POST',
-        body: { id, first_only: true, select: false, rights_acknowledged: true }
+        body: { id, select: false, rights_acknowledged: true }
       })
     },
     onSuccess: (res) => {
@@ -588,8 +587,8 @@ function VoiceDialog({ onClose }) {
         host.notify({ kind: 'info', message: res.already_exists ? t('cloudExists') : `${t('cloudDone')}: ${res.voice.title}` })
         setCloudInfo(null)
         setCloudRights(false)
-        queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
-        queryClient.invalidateQueries({ queryKey: ['d3-status'] })
+        queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
+        queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-status'] })
       } else {
         host.notify({ kind: 'error', message: (res && res.message) || 'import failed' })
       }
@@ -598,12 +597,12 @@ function VoiceDialog({ onClose }) {
   })
 
   const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ['d3-voices'] })
-    queryClient.invalidateQueries({ queryKey: ['d3-status'] })
-    queryClient.invalidateQueries({ queryKey: ['d3-models'] })
+    queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
+    queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-status'] })
+    queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-models'] })
   }
 
-  if (voicesQ.isPending || statusQ.isPending) {
+  if (statusQ.isPending) {
     return jsx(Dialog, {
       open: true,
       onOpenChange: (open) => { if (!open) onClose() },
@@ -613,7 +612,7 @@ function VoiceDialog({ onClose }) {
       ] })
     })
   }
-  if (!voices || !settings) {
+  if (!settings) {
     return jsx(Dialog, {
       open: true,
       onOpenChange: (open) => { if (!open) onClose() },
@@ -633,24 +632,21 @@ function VoiceDialog({ onClose }) {
   // hint instead of mystery 404s (e.g. the ♪ sample button).
   const backendApi = Number((status || {}).api || 0)
   const backendStale = backendApi < BACKEND_API_MIN
-  const cloudBackendStale = backendApi < CLOUD_IMPORT_API_MIN
+  const cloudBackendStale = backendStale
   const selected = voices.selected || {}
   const online = modelsData ? Boolean(modelsData.online) : Boolean(router && router.online)
   const nd = nodeDraft || { base_url: settings.base_url || '', model: settings.model || '' }
   const pd = paramsDraft || { n_predict: settings.n_predict, seed: settings.seed, chunk_chars: settings.chunk_chars }
-  // Apply stays grey until something actually changed (user request): the
-  // drafts differ from the committed settings, or a voice is staged.
-  // (Must sit AFTER nd/pd are defined — they are const, so order matters.)
-  const settingsDirty = nd.base_url !== (settings.base_url || '')
-    || nd.model !== (settings.model || '')
-    || pd.n_predict !== settings.n_predict
-    || pd.seed !== settings.seed
-    || pd.chunk_chars !== settings.chunk_chars
-  // Dropdown lists only models the API reports as audio-capable; the
-  // configured model stays visible even when the router hasn't detected
-  // its audio support yet (e.g. GGUF not downloaded → modality unknown).
-  const audioModels = ((modelsData && modelsData.models) || [])
-    .filter((m) => m.audio)
+  const nodeDirty = nd.base_url !== settings.base_url || nd.model !== settings.model
+  const models = modelsData?.models || []
+  const profile = nd.model === settings.model
+    ? settings.profile : models.find((m) => m.id === nd.model)?.profile
+  const fish = profile === 'fish'
+  const settingsDirty = nodeDirty || pd.chunk_chars !== settings.chunk_chars
+    || (fish && (pd.n_predict !== settings.n_predict || pd.seed !== settings.seed))
+  // An omitted output modality is unknown. Keep those IDs selectable.
+  const audioModels = models
+    .filter((m) => m.audio !== false)
     .sort((a, b) => (b.status === 'loaded' ? 1 : 0) - (a.status === 'loaded' ? 1 : 0))
   const options = (nd.model && !audioModels.some((m) => m.id === nd.model))
     ? [{ id: nd.model, status: '' }, ...audioModels]
@@ -668,7 +664,7 @@ function VoiceDialog({ onClose }) {
         ] })
       ] }) }),
 
-      jsxs('div', { className: 'd3-scroll flex flex-col gap-3 p-1 text-sm', style: { maxHeight: '70vh', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
+      jsxs('div', { className: 'llamacpp-tts-scroll flex flex-col gap-3 p-1 text-sm', style: { maxHeight: '70vh', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
 
         backendStale ? jsx('div', {
           className: 'rounded-md border border-(--ui-accent) px-2 py-1.5 text-xs text-(--ui-accent)',
@@ -688,7 +684,7 @@ function VoiceDialog({ onClose }) {
               title: t('testTip'),
               onClick: () => {
                 setProbeUrl(nd.base_url)
-                queryClient.invalidateQueries({ queryKey: ['d3-models', nd.base_url] })
+                queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-models', nd.base_url] })
               },
               children: t('testButton')
             }),
@@ -698,66 +694,74 @@ function VoiceDialog({ onClose }) {
             jsx('select', {
               value: nd.model,
               'aria-label': t('modelLabel'),
-              onChange: (e) => setNodeDraft({ ...nd, model: e.target.value }),
+              onChange: (e) => {
+                setNodeDraft({ ...nd, model: e.target.value })
+                setPendingVoice(undefined)
+                setCloudInfo(null)
+                setCloudRights(false)
+              },
               className: 'min-w-0 flex-1 rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)',
               children: options.map((m) =>
                 jsx('option', { value: m.id, children: m.status ? `${m.id} · ${m.status}` : m.id }, m.id)
               )
             })
           ] }),
-          jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t('modelHint') })
+          jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t(nodeDirty ? 'applyFirst' : fish ? 'modelHint' : 'basicHint') })
         ] }),
 
         // ---- voices
         jsxs('div', { className: 'flex flex-col gap-1.5', children: [
-          jsx(SectionTitle, { children: t('voicesHeading') }),
-          jsxs('div', { className: 'd3-scroll rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '11rem', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
-            jsxs('div', {
-              className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
-                (selected.mode === 'none' || pendingVoice === 'none') ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
-                pendingVoice === 'none' && 'ring-1 ring-(--ui-accent) ring-inset'),
-              onClick: () => setPendingVoice(pendingVoice === 'none' ? undefined : 'none'),
-              children: [
-                jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.mode === 'none' ? '●' : (pendingVoice === 'none' ? '◐' : '○') }),
-                jsx('span', { className: 'min-w-0 flex-1 truncate', children: t('defaultVoice') })
-              ]
+          fish && !nodeDirty && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+            jsx(SectionTitle, { children: t('voicesHeading') }),
+            !voicesQ.data?.ok && jsx('div', { children: t(voicesQ.isPending ? 'loading' : 'backendError') }),
+            jsxs('div', { className: 'llamacpp-tts-scroll rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '11rem', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
+              jsxs('div', {
+                className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
+                  (selected.mode === 'none' || pendingVoice === 'none') ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
+                  pendingVoice === 'none' && 'ring-1 ring-(--ui-accent) ring-inset'),
+                onClick: () => setPendingVoice(pendingVoice === 'none' ? undefined : 'none'),
+                children: [
+                  jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.mode === 'none' ? '●' : (pendingVoice === 'none' ? '◐' : '○') }),
+                  jsx('span', { className: 'min-w-0 flex-1 truncate', children: t('defaultVoice') })
+                ]
+              }),
+              ...(voices.voices || []).map((v) => jsxs('div', {
+                className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
+                  (v.current || pendingVoice === v.id) ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
+                  pendingVoice === v.id && 'ring-1 ring-(--ui-accent) ring-inset'),
+                onClick: () => setPendingVoice(pendingVoice === v.id ? undefined : v.id),
+                children: [
+                  jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: v.current ? '●' : (pendingVoice === v.id ? '◐' : '○') }),
+                  jsxs('div', { className: 'min-w-0 flex-1', children: [
+                    jsx('div', { className: 'truncate font-medium', children: v.title || v.id }),
+                    jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
+                      children: v.description || v.id.slice(0, 16) })
+                  ] }),
+                  jsx('button', {
+                    type: 'button',
+                    title: t('previewTest'),
+                    className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
+                    disabled: nodeDirty || applyAllM.isPending || busy || phase === 'playing',
+                    onClick: (e) => { e.stopPropagation(); previewVoice(v.id, previewText, streamOn) },
+                    children: '▶'
+                  }),
+                  jsx('button', {
+                    type: 'button',
+                    title: backendStale ? t('backendStaleTip') : t('previewSample'),
+                    className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
+                    disabled: nodeDirty || applyAllM.isPending || busy || phase === 'playing' || backendStale,
+                    onClick: (e) => { e.stopPropagation(); playSample(v.id) },
+                    children: '♪'
+                  })
+                ]
+              }, v.id))
+            ] }),
+            jsx('div', {
+              className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
+              title: (voices.roots || []).join('\n'),
+              children: `${t('voicesRoots')}: ${(voices.roots || []).join(', ') || '—'}`
             }),
-            ...(voices.voices || []).map((v) => jsxs('div', {
-              className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
-                (v.current || pendingVoice === v.id) ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
-                pendingVoice === v.id && 'ring-1 ring-(--ui-accent) ring-inset'),
-              onClick: () => setPendingVoice(pendingVoice === v.id ? undefined : v.id),
-              children: [
-                jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: v.current ? '●' : (pendingVoice === v.id ? '◐' : '○') }),
-                jsxs('div', { className: 'min-w-0 flex-1', children: [
-                  jsx('div', { className: 'truncate font-medium', children: v.title || v.id }),
-                  jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                    children: v.description || v.id.slice(0, 16) })
-                ] }),
-                jsx('button', {
-                  type: 'button',
-                  title: t('previewTest'),
-                  className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
-                  disabled: busy || phase === 'playing',
-                  onClick: (e) => { e.stopPropagation(); previewVoice(v.id, previewText, streamOn) },
-                  children: '▶'
-                }),
-                jsx('button', {
-                  type: 'button',
-                  title: backendStale ? t('backendStaleTip') : t('previewSample'),
-                  className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
-                  disabled: busy || phase === 'playing' || backendStale,
-                  onClick: (e) => { e.stopPropagation(); playSample(v.id) },
-                  children: '♪'
-                })
-              ]
-            }, v.id))
           ] }),
-          jsx('div', {
-            className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-            title: (voices.roots || []).join('\n'),
-            children: `${t('voicesRoots')}: ${(voices.roots || []).join(', ') || '—'}`
-          }),
           jsxs('div', { className: 'flex items-center gap-1.5', children: [
             jsx(TextInput, {
               value: previewText,
@@ -768,9 +772,9 @@ function VoiceDialog({ onClose }) {
             // pick"): 串流 = play while generating, WAV = full clip first.
             // This is a SELECTOR, not an action — ▶ Play starts the audio.
             jsx('select', {
-              value: (streamOn && backendApi >= 3) ? 'stream' : 'wav',
-              title: backendApi < 3 ? t('streamStaleTip') : t('streamTip'),
-              disabled: backendApi < 3,
+              value: (fish && streamOn && !backendStale) ? 'stream' : 'wav',
+              title: !fish ? t('basicHint') : backendStale ? t('streamStaleTip') : t('streamTip'),
+              disabled: !fish || backendStale,
               'aria-label': t('streamToggle'),
               onChange: (e) => setStreamOn(e.target.value === 'stream'),
               className: 'rounded-md border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-1 text-xs outline-none focus:border-(--ui-accent) disabled:cursor-not-allowed disabled:opacity-50',
@@ -781,8 +785,8 @@ function VoiceDialog({ onClose }) {
             }),
             jsx(Button, {
               kind: 'accent',
-              disabled: busy || phase === 'playing',
-              onClick: () => previewVoice(null, previewText, streamOn),
+              disabled: nodeDirty || applyAllM.isPending || busy || phase === 'playing',
+              onClick: () => previewVoice(null, previewText, fish && streamOn),
               children: busy
                 ? jsxs('span', { className: 'inline-flex items-center gap-1.5', children: [
                     jsx('span', { className: 'inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent' }),
@@ -796,7 +800,7 @@ function VoiceDialog({ onClose }) {
         ] }),
 
         // ---- clone: add a new reference voice from a user clip
-        jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+        fish && !nodeDirty && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsxs('div', { className: 'flex items-center justify-between', children: [
             jsx(SectionTitle, { children: t('cloneHeading') }),
             jsx(Button, {
@@ -845,7 +849,7 @@ function VoiceDialog({ onClose }) {
         ] }),
 
         // ---- cloud: import a reference voice from Fish Audio
-        jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+        fish && !nodeDirty && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
             jsx(SectionTitle, { children: t('cloudHeading') }),
             jsx(FishLink, { url: FISH_VOICE_LIBRARY, t, children: t('cloudBrowse') + ' ↗' })
@@ -918,7 +922,7 @@ function VoiceDialog({ onClose }) {
         // ---- synthesis parameters
         jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsx(SectionTitle, { children: t('settingsHeading') }),
-          jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
+          fish && jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
             jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: `n_predict · ${pd.n_predict}` }),
             jsx('input', {
               type: 'range', min: 512, max: 3072, step: 64, value: pd.n_predict,
@@ -934,7 +938,7 @@ function VoiceDialog({ onClose }) {
               onChange: (e) => setParamsDraft({ ...pd, chunk_chars: Number(e.target.value) })
             })
           ] }),
-          jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
+          fish && jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
             jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: t('seed') }),
             jsx('input', {
               type: 'number', min: 0, max: 4294967295, value: pd.seed,
@@ -949,13 +953,14 @@ function VoiceDialog({ onClose }) {
       jsx(DialogFooter, { children: jsxs('div', { className: 'flex items-center justify-end gap-1.5', children: [
         jsx(Button, {
           kind: 'accent',
-          disabled: applyAllM.isPending || !(settingsDirty || pendingVoice !== undefined),
+          disabled: applyAllM.isPending || !(settingsDirty || (fish && pendingVoice !== undefined)),
           onClick: () => applyAllM.mutate({
             settings: {
               base_url: nd.base_url, model: nd.model,
-              n_predict: pd.n_predict, seed: pd.seed, chunk_chars: pd.chunk_chars
+              chunk_chars: pd.chunk_chars,
+              ...(fish ? { n_predict: pd.n_predict, seed: pd.seed } : {})
             },
-            voice: pendingVoice
+            voice: fish && !nodeDirty ? pendingVoice : undefined
           }),
           children: applyAllM.isPending ? '…' : t('applyButton')
         }),
@@ -971,7 +976,7 @@ function Chip() {
   const t = usePluginI18n(ID)
   const phase = useValue($phase)
   const open = useValue($dialogOpen)
-  const statusQ = useQuery({ queryKey: ['d3-status'], queryFn: () => CTX.rest('/status') })
+  const statusQ = useQuery({ queryKey: ['llamacpp-tts-status'], queryFn: () => CTX.rest('/status') })
   const selected = statusQ.data && statusQ.data.ok ? statusQ.data.selected : null
   const label = selected && selected.mode === 'voice'
     ? (selected.title || selected.id)
@@ -1003,14 +1008,14 @@ function Chip() {
 
 export default {
   id: ID,
-  name: 'Drama-3 Local Voice',
+  name: 'llama.cpp TTS',
   register(ctx) {
     CTX = ctx
     const t = ctx.i18n
     const zhTW = {
       dialogTitle: '語音設定',
       loading: '載入中…',
-      backendError: '後端無法連線 — drama3-local plugin 有啟用嗎?',
+      backendError: '後端無法連線 — llamacpp-tts plugin 有啟用嗎?',
       refresh: '重新整理',
       statusOnline: '上線',
       statusOffline: '離線',
@@ -1020,7 +1025,9 @@ export default {
       testButton: '測試',
       testTip: '測試這個 node 並抓取模型清單',
       modelLabel: '模型',
-      modelHint: '清單只列 API 標記支援 audio 的模型;你目前設定的模型永遠會顯示。',
+      modelHint: '支援參考音色與串流試聽。',
+      basicHint: '基本 WAV 合成。此模式不會傳送參考音色或 Fish 專用參數。',
+      applyFirst: '請先套用連線與模型，再試聽或管理音色。',
       voicesHeading: '聲音',
       voicesRoots: '儲存位置',
       defaultVoice: '預設聲音(無參考)',
@@ -1030,7 +1037,7 @@ export default {
       previewSample: '原音 — 播放參考音檔 (sample)',
       applyButton: '套用',
       applyDone: '已套用',
-      backendStaleWarn: '後端是舊版本 — 到 Capabilities → Plugins 把 drama3-local 扳 off→on 重載後,原音(♪)等新功能才可用',
+      backendStaleWarn: '後端是舊版本 — 到 Capabilities → Plugins 把 llamacpp-tts 扳 off→on 重載後,原音(♪)等新功能才可用',
       backendStaleTip: '後端未重載 — 請先把插件 off→on',
       previewButton: '試聽',
       synthesizing: '合成中',
@@ -1042,9 +1049,9 @@ export default {
       save: '套用',
       saved: '設定已套用',
       close: '關閉',
-      chipTip: 'Drama-3 本地語音 — 點擊開啟設定',
-      palettePreview: 'Drama-3:試聽目前聲音',
-      paletteSettings: 'Drama-3:語音設定',
+      chipTip: 'llama.cpp TTS — 點擊開啟設定',
+      palettePreview: 'llama.cpp TTS:試聽目前聲音',
+      paletteSettings: 'llama.cpp TTS:語音設定',
       cloneHeading: '新增聲音 (clone)',
       cloneAdd: '新增聲音',
       cloneCancel: '收起',
@@ -1088,7 +1095,7 @@ export default {
       en: {
         dialogTitle: 'Voice settings',
         loading: 'Loading…',
-        backendError: 'Backend unreachable — is the drama3-local plugin enabled?',
+        backendError: 'Backend unreachable — is the llamacpp-tts plugin enabled?',
         refresh: 'Refresh',
         statusOnline: 'online',
         statusOffline: 'offline',
@@ -1098,7 +1105,9 @@ export default {
         testButton: 'Test',
         testTip: 'Test this node and fetch its model list',
         modelLabel: 'Model',
-        modelHint: 'Only models the API reports as audio-capable are listed; your configured model always stays visible.',
+        modelHint: 'Reference voices and streaming previews enabled.',
+        basicHint: 'Basic WAV synthesis. Reference audio and Fish settings are omitted.',
+        applyFirst: 'Apply the node and model before previewing or managing voices.',
         voicesHeading: 'Voices',
         voicesRoots: 'Storage',
         defaultVoice: 'Default voice (no reference)',
@@ -1108,7 +1117,7 @@ export default {
         previewSample: 'Original — play the reference sample',
         applyButton: 'Apply',
         applyDone: 'Applied',
-        backendStaleWarn: 'Backend is an older build — toggle drama3-local off→on in Capabilities → Plugins to enable new features (♪ sample, etc.)',
+        backendStaleWarn: 'Backend is an older build — toggle llamacpp-tts off→on in Capabilities → Plugins to enable new features (♪ sample, etc.)',
         backendStaleTip: 'Backend not reloaded — toggle the plugin off→on first',
         previewButton: 'Play',
         synthesizing: 'Generating',
@@ -1120,9 +1129,9 @@ export default {
         save: 'Apply',
         saved: 'Settings applied',
         close: 'Close',
-        chipTip: 'Drama-3 local voice — click for settings',
-        palettePreview: 'Drama-3: Preview current voice',
-        paletteSettings: 'Drama-3: Voice settings',
+        chipTip: 'llama.cpp TTS — click for settings',
+        palettePreview: 'llama.cpp TTS: Preview current voice',
+        paletteSettings: 'llama.cpp TTS: Voice settings',
         cloneHeading: 'Add voice (clone)',
         cloneAdd: 'Add voice',
         cloneCancel: 'Collapse',
@@ -1178,7 +1187,7 @@ export default {
       data: {
         id: 'palette-preview',
         label: t.t('palettePreview'),
-        keywords: ['drama3', 'tts', 'voice', '语音', '试听'],
+        keywords: ['llamacpp', 'drama3', 'tts', 'voice', '语音', '试听'],
         run: () => previewVoice(null),
         keepOpen: true
       }
@@ -1190,7 +1199,7 @@ export default {
       data: {
         id: 'palette-settings',
         label: t.t('paletteSettings'),
-        keywords: ['drama3', 'tts', 'voice', 'setting', '設定', '语音设置', '模型'],
+        keywords: ['llamacpp', 'drama3', 'tts', 'voice', 'setting', '設定', '语音设置', '模型'],
         run: () => { $dialogOpen.set(true) }
       }
     })

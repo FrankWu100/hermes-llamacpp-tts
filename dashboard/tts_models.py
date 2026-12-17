@@ -16,6 +16,8 @@ def setup(router, C) -> None:
         base = str(base_url or C._effective_settings()["base_url"] or "").strip().rstrip("/")
         if not base or not re.fullmatch(r"https?://\S+", base):
             return {"ok": False, "kind": "bad_request", "message": f"invalid base_url: {base!r}"}
+        base = base.removesuffix("/v1")
+        cfg = C._llamacpp_cfg()
         out: dict[str, Any] = {"ok": True, "base_url": base, "online": False, "models": []}
         try:
             with urllib.request.urlopen(f"{base}/v1/models", timeout=3) as resp:
@@ -28,8 +30,13 @@ def setup(router, C) -> None:
                 status = item.get("status")
                 state = str((status or {}).get("value") or "") if isinstance(status, dict) else ""
                 arch = item.get("architecture") or {}
-                mods = set(arch.get("input_modalities") or []) | set(arch.get("output_modalities") or [])
-                out["models"].append({"id": mid, "status": state, "audio": "audio" in mods})
+                outputs = arch.get("output_modalities") or item.get("output_modalities") or []
+                # Some OpenAI-style endpoints return IDs with no modalities at all.
+                out["models"].append({
+                    "id": mid, "status": state,
+                    "audio": "audio" in outputs if outputs else None,
+                    "profile": C._impl()._model_profile(mid, cfg),
+                })
         except Exception as exc:  # noqa: BLE001 - offline node is a normal state
             out["message"] = str(exc)[:200]
         return out

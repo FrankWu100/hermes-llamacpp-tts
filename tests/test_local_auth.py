@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
-    "drama3_local_test", Path(__file__).resolve().parents[1] / "__init__.py"
+    "llamacpp_tts_test", Path(__file__).resolve().parents[1] / "__init__.py"
 )
 provider_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(provider_module)
@@ -16,7 +16,7 @@ spec.loader.exec_module(provider_module)
 
 class OptionalLocalAuthTests(unittest.TestCase):
     def test_wav_and_stream_auth_is_optional(self):
-        provider = provider_module.Drama3LocalTTSProvider()
+        provider = provider_module.LlamaCppTTSProvider()
         url = "http://127.0.0.1:9932/v1/audio/speech"
         for key in ("", "test-token"):
             with self.subTest(key_present=bool(key)):
