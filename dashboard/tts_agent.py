@@ -2,6 +2,7 @@
 
 import ipaddress
 import json
+import logging
 import threading
 from urllib.parse import urlsplit
 
@@ -191,6 +192,8 @@ def register_tools(ctx):
         params = {"type": "object", "properties": fields, "additionalProperties": False}
         if fn is _get:
             params["required"] = ["action"]
-        ctx.register_tool(name=name, toolset="llamacpp_tts", description=description,
+        registration = ctx.register_tool(name=name, toolset="llamacpp_tts", description=description,
                           schema={"name": name, "description": description, "parameters": params},
                           handler=_handler(fn, fields))
+        if registration is None:
+            logging.getLogger("llamacpp_tts").debug("No registration handle for %s; check Hermes tool discovery", name)

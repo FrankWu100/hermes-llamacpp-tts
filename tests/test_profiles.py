@@ -153,3 +153,24 @@ class Profiles(unittest.TestCase):
         state.write_text("preserved")
         install(self.home)
         self.assertEqual(state.read_text(), "preserved")
+
+    def test_installer_reports_partial_update(self):
+        from install import FILES, check, install
+        dest = install(self.home)
+        self.assertFalse(check(self.home))
+        self.assertIn("dashboard/tts_agent.py", FILES)
+        (dest / "dashboard/tts_agent.py").unlink()
+        (dest / "__init__.py").write_text("# old release")
+        self.assertEqual(check(self.home), [
+            "Installed file differs: __init__.py",
+            "Missing installed file: dashboard/tts_agent.py",
+        ])
+        install(self.home)
+        self.assertFalse(check(self.home))
+
+    def test_installer_rejects_incomplete_source(self):
+        from install import SOURCE, install
+        with patch("install.SOURCE", self.home):
+            with self.assertRaisesRegex(FileNotFoundError, "dashboard/tts_agent.py"):
+                install(self.home)
+        self.assertFalse((self.home / "plugins").exists())
