@@ -36,10 +36,10 @@ const ID = 'llamacpp-tts'
 /** Set in register(); components below close over it. */
 let CTX = null
 
-const $busy = atom(false)
 const $dialogOpen = atom(false)
-/** 'idle' | 'synth' | 'playing' — drives the preview button + chip display. */
+/** 'idle' | 'loading' | 'synth' | 'playing' — drives preview controls. */
 const $phase = atom('idle')
+const $playTarget = atom(null) // { source, voiceId } while a local preview is active
 const $elapsed = atom(0)
 
 const PREVIEW_POLL_MS = 1200
@@ -78,42 +78,71 @@ function ensureScrollCss() {
 ensureScrollCss()
 
 function withTimeout(promise, ms) {
+  let timer
   return Promise.race([
     promise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('rpc timeout')), ms))
-  ])
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('rpc timeout')), ms) })
+  ]).finally(() => clearTimeout(timer))
 }
 
 // ---------------------------------------------------------------- audio
 
-function playBase64(b64, onEnd, mime) {
-  try {
-    const bin = atob(b64)
-    const bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
-    const url = URL.createObjectURL(new Blob([bytes], { type: mime || 'audio/wav' }))
-    const audio = new Audio(url)
-    let started = false
-    const done = () => {
-      URL.revokeObjectURL(url)
+// Each preview owns its audio and async callbacks. An old job may finish
+// after Stop; it must never play audio or reset the controls for a newer job.
+let currentPreview = null
+function beginPreview(source, voiceId) {
+  if (currentPreview) return null
+  const session = { stopAudio: null }
+  currentPreview = session
+  $playTarget.set({ source, voiceId })
+  $phase.set(source === 'sample' ? 'loading' : 'synth')
+  $elapsed.set(0)
+  return session
+}
+function isCurrent(session) { return currentPreview === session }
+function endPreview(session) {
+  if (!isCurrent(session)) return
+  currentPreview = null
+  try { session.stopAudio?.() } catch (_) { /* already stopped */ }
+  $phase.set('idle')
+  $playTarget.set(null)
+}
+function stopPreview() {
+  if (currentPreview) endPreview(currentPreview)
+}
+
+function playBase64(b64, session, mime) {
+  let url, audio
+  let disposed = false
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    if (audio) {
       audio.removeEventListener('ended', done)
-      audio.removeEventListener('error', done)
-      if (onEnd) onEnd()
+      audio.removeEventListener('error', failed)
+      audio.pause()
     }
-    audio.addEventListener('playing', () => { started = true })
+    if (url) URL.revokeObjectURL(url)
+  }
+  const done = () => { dispose(); endPreview(session) }
+  const failed = () => {
+    if (!disposed && isCurrent(session))
+      host.notify({ kind: 'error', message: 'audio playback failed (codec or file issue)' })
+    done()
+  }
+  try {
+    url = URL.createObjectURL(new Blob([b64ToBytes(b64)], { type: mime || 'audio/wav' }))
+    audio = new Audio(url)
+    session.stopAudio = dispose
     audio.addEventListener('ended', done)
-    // Never fail silently: the user pressing ♪/▶ must hear SOMETHING happen.
-    audio.addEventListener('error', () => {
-      if (!started) host.notify({ kind: 'error', message: 'audio playback failed (codec or file issue)' })
-      done()
-    })
-    audio.play().catch((err) => {
-      host.notify({ kind: 'error', message: `playback failed: ${(err && err.name) || err}` })
-      done()
-    })
+    audio.addEventListener('error', failed)
+    audio.play().catch(failed)
   } catch (err) {
-    if (onEnd) onEnd()
-    host.notify({ kind: 'error', message: String((err && err.message) || err) })
+    dispose()
+    if (isCurrent(session)) {
+      host.notify({ kind: 'error', message: String(err?.message || err) })
+      endPreview(session)
+    }
   }
 }
 
@@ -144,6 +173,14 @@ function createPcmPlayer() {
   let rate = 44100
   let channels = 1
   let started = false
+  let closed = false
+  let finishTimer
+  const stop = () => {
+    if (closed) return
+    closed = true
+    clearTimeout(finishTimer)
+    try { ctx.close().catch(() => {}) } catch (_) { /* already closed */ }
+  }
   const pending = []
   let pendingSamples = 0
   const toFrames = (bytes) => {
@@ -193,150 +230,135 @@ function createPcmPlayer() {
     finish(onEnd) {
       schedule()  // flush pending even below the pre-buffer (short clips)
       if (!started) {
-        try { ctx.close() } catch (err) { /* already closed */ }
+        stop()
         if (onEnd) onEnd('no audio')
         return
       }
       const waitMs = Math.max(0, (nextTime - ctx.currentTime) * 1000) + 150
-      setTimeout(() => {
-        try { ctx.close() } catch (err) { /* already closed */ }
+      finishTimer = setTimeout(() => {
+        stop()
         if (onEnd) onEnd(null)
       }, waitMs)
     },
-    stop() { try { ctx.close() } catch (err) { /* already closed */ } }
+    stop
   }
 }
 
-/** Stream preview: poll /preview_job?offset=N for incremental 16-bit PCM and
- *  feed the pre-buffered gapless player, so playback starts ~0.8s of audio
- *  into generation instead of waiting for the whole clip (~16s default text).
- *  Routers without stream support fall back: the job re-synthesizes as WAV
- *  and the done response carries audio_b64 like the non-stream path. */
-async function previewVoiceStream(voiceId, text) {
-  $busy.set(true)
-  $phase.set('synth')
-  $elapsed.set(0)
-  const t0 = Date.now()
-  // Created SYNCHRONOUSLY (inside the click gesture) — see createPcmPlayer.
-  const player = createPcmPlayer()
-  try {
-    const body = { stream: true }
-    if (voiceId) body.voice_id = voiceId
-    if (text) body.text = text
-    const res = await withTimeout(CTX.rest('/preview', { method: 'POST', body }), RPC_TIMEOUT_MS)
-    if (!res || !res.ok) {
-      player.stop()
-      host.notify({ kind: 'error', message: (res && res.message) || 'preview failed' })
-      return
-    }
-    let offset = 0
-    let fallbackNotified = false
-    const deadline = Date.now() + PREVIEW_DEADLINE_MS
-    for (;;) {
-      await new Promise((r) => setTimeout(r, STREAM_POLL_MS))
-      $elapsed.set(Math.floor((Date.now() - t0) / 1000))
-      const st = await withTimeout(CTX.rest(`/preview_job?id=${encodeURIComponent(res.job)}&offset=${offset}`), RPC_TIMEOUT_MS)
-      if (!st || !st.ok) { host.notify({ kind: 'error', message: (st && st.message) || 'preview failed' }); return }
-      if (st.format && player) player.configure(st.format.sample_rate, st.format.channels)
-      if (st.pcm_b64 && player) {
-        player.push(b64ToBytes(st.pcm_b64))
-        offset = st.next_offset
-        if ($phase.get() === 'synth') $phase.set('playing')
-      }
-      if (st.state === 'done') {
-        if (st.audio_b64) {  // stream fell back to a full WAV (older router)
-          player.stop()
-          if (st.fallback && !fallbackNotified) {
-            fallbackNotified = true
-            host.notify({ kind: 'info', message: 'router does not support streaming — played full WAV' })
-          }
-          $phase.set('playing')
-          playBase64(st.audio_b64, () => $phase.set('idle'))
-          return
-        }
-        const p = player
-        p.finish((err) => {
-          if (err) host.notify({ kind: 'error', message: 'stream produced no audio' })
-          $phase.set('idle')
-        })
-        return
-      }
-      if (Date.now() > deadline) { player.stop(); host.notify({ kind: 'error', message: 'preview timed out' }); return }
-    }
-  } catch (err) {
-    try { player.stop() } catch (stopErr) { /* already closed */ }
-    host.notify({ kind: 'error', message: String((err && err.message) || err) })
-  } finally {
-    $busy.set(false)
-    if ($phase.get() !== 'playing') $phase.set('idle')
-  }
-}
-
-/** Start a preview job and poll it — the desktop bridge cuts any single RPC at
- *  30s, and a cold synthesis (model waking from sleep) runs longer than that. */
-async function previewVoice(voiceId, text, stream) {
-  if ($busy.get()) return
-  // Streaming needs Web Audio; without it, fall through to the plain WAV path.
+/** Start one preview job and poll for WAV or incremental PCM. Stop
+ *  cancels local playback/polling, not the server-side synthesis job. */
+async function previewVoice(voiceId, text, stream, source = 'main') {
+  const session = beginPreview(source, voiceId)
+  if (!session) return
+  let player
+  let handedOff = false
   const canStream = stream && typeof window !== 'undefined'
     && Boolean(window.AudioContext || window.webkitAudioContext)
-  if (canStream) return previewVoiceStream(voiceId, text)  // manages busy/phase itself
-  $busy.set(true)
-  $phase.set('synth')
-  $elapsed.set(0)
   const t0 = Date.now()
   try {
-    const body = {}
+    if (canStream) {
+      // Create Web Audio synchronously inside the click gesture.
+      player = createPcmPlayer()
+      session.stopAudio = () => player.stop()
+    }
+    const body = canStream ? { stream: true } : {}
     if (voiceId) body.voice_id = voiceId
     if (text) body.text = text
     const res = await withTimeout(CTX.rest('/preview', { method: 'POST', body }), RPC_TIMEOUT_MS)
-    if (!res || !res.ok) {
-      host.notify({ kind: 'error', message: (res && res.message) || 'preview failed' })
-      return
-    }
+    if (!isCurrent(session)) return
+    if (!res?.ok) { host.notify({ kind: 'error', message: res?.message || 'preview failed' }); return }
+    let offset = 0
     const deadline = Date.now() + PREVIEW_DEADLINE_MS
     for (;;) {
-      await new Promise((r) => setTimeout(r, PREVIEW_POLL_MS))
+      await new Promise(r => setTimeout(r, canStream ? STREAM_POLL_MS : PREVIEW_POLL_MS))
+      if (!isCurrent(session)) return
       $elapsed.set(Math.floor((Date.now() - t0) / 1000))
-      const st = await withTimeout(CTX.rest(`/preview_job?id=${encodeURIComponent(res.job)}`), RPC_TIMEOUT_MS)
-      if (st && st.ok && st.state === 'done') {
+      const st = await withTimeout(CTX.rest(`/preview_job?id=${encodeURIComponent(res.job)}${canStream ? '&offset=' + offset : ''}`), RPC_TIMEOUT_MS)
+      if (!isCurrent(session)) return
+      if (!st?.ok) { host.notify({ kind: 'error', message: st?.message || 'preview failed' }); return }
+      if (player && st.format) player.configure(st.format.sample_rate, st.format.channels)
+      if (player && st.pcm_b64) {
+        player.push(b64ToBytes(st.pcm_b64))
+        offset = st.next_offset
         $phase.set('playing')
-        playBase64(st.audio_b64, () => $phase.set('idle'))
+      }
+      if (st.state === 'done') {
+        if (st.audio_b64) {
+          player?.stop()
+          if (st.fallback) host.notify({ kind: 'info', message: 'router does not support streaming — played full WAV' })
+          $phase.set('playing')
+          playBase64(st.audio_b64, session)
+          handedOff = true
+        } else if (player) {
+          $phase.set('playing')
+          player.finish(err => {
+            if (!isCurrent(session)) return
+            if (err) host.notify({ kind: 'error', message: 'stream produced no audio' })
+            endPreview(session)
+          })
+          handedOff = true
+        } else {
+          host.notify({ kind: 'error', message: 'preview produced no audio' })
+        }
         return
       }
-      if (st && !st.ok) { host.notify({ kind: 'error', message: st.message || 'preview failed' }); return }
       if (Date.now() > deadline) { host.notify({ kind: 'error', message: 'preview timed out' }); return }
     }
   } catch (err) {
-    host.notify({ kind: 'error', message: String((err && err.message) || err) })
+    if (isCurrent(session)) host.notify({ kind: 'error', message: String(err?.message || err) })
   } finally {
-    $busy.set(false)
-    if ($phase.get() !== 'playing') $phase.set('idle')
+    if (!handedOff) endPreview(session)
   }
 }
 
-/** Play a voice's ORIGINAL reference clip (the ♪ row button) — plain playback,
- *  no synthesis. Guarded by a module-level flag (not $busy) so the fetch
- *  window doesn't flash the synthesizing spinner. */
-let sampleLoading = false
+/** Play the original reference clip without synthesis. */
 async function playSample(voiceId) {
-  if (sampleLoading || $busy.get() || $phase.get() !== 'idle') return
-  sampleLoading = true
+  const session = beginPreview('sample', voiceId)
+  if (!session) return
+  let handedOff = false
   try {
     const res = await withTimeout(CTX.rest(`/sample_voice?id=${encodeURIComponent(voiceId)}`), RPC_TIMEOUT_MS)
-    if (!res || !res.ok) {
-      host.notify({ kind: 'error', message: (res && res.message) || 'sample failed' })
-      return
-    }
+    if (!isCurrent(session)) return
+    if (!res?.ok) { host.notify({ kind: 'error', message: res?.message || 'sample failed' }); return }
     $phase.set('playing')
-    playBase64(res.audio_b64, () => $phase.set('idle'), res.mime)
+    playBase64(res.audio_b64, session, res.mime)
+    handedOff = true
   } catch (err) {
-    host.notify({ kind: 'error', message: String((err && err.message) || err) })
+    if (isCurrent(session)) host.notify({ kind: 'error', message: String(err?.message || err) })
   } finally {
-    sampleLoading = false
+    if (!handedOff) endPreview(session)
   }
 }
 
 // ---------------------------------------------------------------- small ui bits
+
+function VoiceIcon({ name }) {
+  const paths = {
+    play: 'M8 5v14l11-7z',
+    stop: 'M6 6h12v12H6z',
+    waveform: 'M3 10v4M7 6v12M12 3v18M17 6v12M21 10v4',
+    pencil: 'M13.5 6.5l4 4M4 20l4.5-1 11.1-11.1a2.8 2.8 0 0 0-4-4L4.5 15.5 4 20z'
+  }
+  return jsx('svg', {
+    width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none',
+    stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round',
+    strokeLinejoin: 'round', 'aria-hidden': true, focusable: false,
+    style: { display: 'block', flexShrink: 0 },
+    children: jsx('path', { d: paths[name] })
+  })
+}
+
+function VoiceAction({ icon, label, title, disabled, accent, onClick }) {
+  return jsx('button', {
+    type: 'button', title: title || label, 'aria-label': label,
+    disabled: Boolean(disabled),
+    className: cn('inline-flex shrink-0 items-center justify-center rounded-md transition-colors',
+      'hover:bg-(--chrome-action-hover) disabled:cursor-not-allowed disabled:opacity-50',
+      accent ? 'text-(--ui-accent)' : 'text-(--ui-text-secondary)'),
+    style: { width: 28, height: 28, padding: 0 },
+    onClick: (e) => { e.stopPropagation(); if (!disabled) onClick() },
+    children: jsx(VoiceIcon, { name: icon })
+  })
+}
 
 function SectionTitle({ children }) {
   return jsx('div', {
@@ -345,10 +367,11 @@ function SectionTitle({ children }) {
   })
 }
 
-function Button({ onClick, children, disabled, title, kind }) {
+function Button({ onClick, children, disabled, title, kind, label }) {
   return jsx('button', {
     type: 'button',
     title: title || null,
+    'aria-label': label || undefined,
     disabled: Boolean(disabled),
     onClick,
     className: cn(
@@ -451,9 +474,10 @@ function useTtsChangeEvents() {
 
 function VoiceDialog({ onClose }) {
   const t = usePluginI18n(ID)
-  const busy = useValue($busy)
   const phase = useValue($phase)
   const elapsed = useValue($elapsed)
+  const playTarget = useValue($playTarget)
+  const isPreviewing = (source, id) => playTarget?.source === source && playTarget.voiceId === id
   const [previewText, setPreviewText] = useState('')
   const [streamOn, setStreamOn] = useState(true)
   const [probeUrl, setProbeUrl] = useState(null)
@@ -669,7 +693,7 @@ function VoiceDialog({ onClose }) {
 
   // The frontend hot-reloads but the backend only re-imports on a plugin
   // toggle; /status carries an API version so an older gateway surfaces a
-  // hint instead of mystery 404s (e.g. the ♪ sample button).
+  // hint instead of mystery 404s (e.g. the original-reference button).
   const backendApi = Number((status || {}).api || 0)
   const backendStale = backendApi < BACKEND_API_MIN
   const cloudBackendStale = backendStale
@@ -785,35 +809,36 @@ function VoiceDialog({ onClose }) {
                     jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
                       title: v.description, children: v.description || v.id.slice(0, 16) })
                   ] }),
-                  jsx('button', {
-                    type: 'button',
-                    title: t('previewTest'),
-                    className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
-                    disabled: nodeDirty || applyAllM.isPending || busy || phase === 'playing',
-                    onClick: (e) => { e.stopPropagation(); previewVoice(v.id, previewText, streamOn) },
-                    children: '▶'
-                  }),
-                  jsx('button', {
-                    type: 'button',
-                    title: backendStale ? t('backendStaleTip') : t('previewSample'),
-                    className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
-                    disabled: applyAllM.isPending || busy || phase === 'playing' || backendStale,
-                    onClick: (e) => { e.stopPropagation(); playSample(v.id) },
-                    children: '♪'
-                  }),
-                  jsx('button', {
-                    type: 'button',
-                    title: voiceEditStale ? t('backendStaleTip') : t('voiceEdit'),
-                    'aria-label': t('voiceEdit'),
-                    className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
-                    disabled: voiceEditStale || voiceEditM.isPending || !!editRow,
-                    onClick: (e) => {
-                      e.stopPropagation()
-                      const initial = { custom_name: v.custom_name || '', custom_note: v.custom_note || '' }
-                      setVoiceEdit({ id: v.id, ...initial, initial })
-                    },
-                    children: '✎'
-                  })
+                  jsxs('div', { className: 'flex shrink-0 items-center gap-0.5', children: [
+                    VoiceAction({
+                      icon: isPreviewing('row', v.id) ? 'stop' : 'play',
+                      label: isPreviewing('row', v.id) ? t('stopPreview') : t('previewTest'),
+                      accent: true,
+                      disabled: !isPreviewing('row', v.id)
+                        && (nodeDirty || applyAllM.isPending || !!playTarget),
+                      onClick: () => isPreviewing('row', v.id)
+                        ? stopPreview() : previewVoice(v.id, previewText, streamOn && !backendStale, 'row')
+                    }),
+                    VoiceAction({
+                      icon: isPreviewing('sample', v.id) ? 'stop' : 'waveform',
+                      label: isPreviewing('sample', v.id) ? t('stopPreview') : t('previewSample'),
+                      title: backendStale ? t('backendStaleTip') : undefined,
+                      accent: isPreviewing('sample', v.id),
+                      disabled: !isPreviewing('sample', v.id)
+                        && (applyAllM.isPending || !!playTarget || backendStale),
+                      onClick: () => isPreviewing('sample', v.id)
+                        ? stopPreview() : playSample(v.id)
+                    }),
+                    VoiceAction({
+                      icon: 'pencil', label: t('voiceEdit'),
+                      title: voiceEditStale ? t('backendStaleTip') : undefined,
+                      disabled: voiceEditStale || voiceEditM.isPending || !!editRow,
+                      onClick: () => {
+                        const initial = { custom_name: v.custom_name || '', custom_note: v.custom_note || '' }
+                        setVoiceEdit({ id: v.id, ...initial, initial })
+                      }
+                    })
+                  ] })
                 ]
               }, v.id))
             ] }),
@@ -882,16 +907,20 @@ function VoiceDialog({ onClose }) {
             }),
             jsx(Button, {
               kind: 'accent',
-              disabled: nodeDirty || applyAllM.isPending || busy || phase === 'playing',
-              onClick: () => previewVoice(fish ? pendingVoice ?? null : null, previewText, fish && streamOn),
-              children: busy
-                ? jsxs('span', { className: 'inline-flex items-center gap-1.5', children: [
-                    jsx('span', { className: 'inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent' }),
-                    jsx('span', { children: `${t('synthesizing')} ${elapsed}s` })
-                  ] })
-                : phase === 'playing'
-                  ? '▶ ' + t('playing')
-                  : '▶ ' + t('previewButton')
+              label: playTarget ? t('stopPreview') : t('previewButton'),
+              title: playTarget ? t('stopPreview') : t('previewButton'),
+              disabled: !playTarget && (nodeDirty || applyAllM.isPending),
+              onClick: () => playTarget ? stopPreview()
+                : previewVoice(fish ? pendingVoice ?? null : null, previewText, fish && streamOn && !backendStale),
+              children: jsxs('span', {
+                className: 'inline-flex items-center gap-1 whitespace-nowrap',
+                children: [
+                  jsx(VoiceIcon, { name: playTarget ? 'stop' : 'play' }),
+                  jsx('span', { children: playTarget
+                    ? t('stopPreview') + (phase === 'synth' ? ' ' + elapsed + 's' : '')
+                    : t('previewButton') })
+                ]
+              })
             })
           ] })
         ] }),
@@ -1144,8 +1173,8 @@ export default {
       defaultVoice: '預設聲音(無參考)',
       defaultVoiceShort: '預設',
       preview: '試聽這個聲音',
-      previewTest: 'test — 用這個聲音合成試聽',
-      previewSample: '原音 — 播放參考音檔 (sample)',
+      previewTest: '合成試聽 — 使用這個音色',
+      previewSample: '播放原始參考音檔',
       voiceEdit: '編輯音色',
       voiceCustomName: '自訂名稱',
       voiceCustomNote: '自訂備註',
@@ -1156,9 +1185,10 @@ export default {
       voiceEditReload: '重新載入插件後即可編輯音色資料。',
       applyButton: '套用',
       applyDone: '已套用',
-      backendStaleWarn: '後端是舊版本 — 到 Capabilities → Plugins 把 llamacpp-tts 扳 off→on 重載後,原音(♪)等新功能才可用',
+      backendStaleWarn: '後端是舊版本 — 到 Capabilities → Plugins 把 llamacpp-tts 扳 off→on 重載後,原音等新功能才可用',
       backendStaleTip: '後端未重載 — 請先把插件 off→on',
       previewButton: '試聽',
+      stopPreview: '停止',
       synthesizing: '合成中',
       playing: '播放中',
       previewTextPlaceholder: '試聽文字(可留空)…',
@@ -1239,8 +1269,8 @@ export default {
         defaultVoice: 'Default voice (no reference)',
         defaultVoiceShort: 'default',
         preview: 'Preview this voice',
-        previewTest: 'Test — synthesize a preview with this voice',
-        previewSample: 'Original — play the reference sample',
+        previewTest: 'Synthesize a preview with this voice',
+        previewSample: 'Play original reference audio',
         voiceEdit: 'Edit voice',
         voiceCustomName: 'Custom name',
         voiceCustomNote: 'Custom note',
@@ -1251,9 +1281,10 @@ export default {
         voiceEditReload: 'Reload the plugin to edit voice details.',
         applyButton: 'Apply',
         applyDone: 'Applied',
-        backendStaleWarn: 'Backend is an older build — toggle llamacpp-tts off→on in Capabilities → Plugins to enable new features (♪ sample, etc.)',
+        backendStaleWarn: 'Backend is an older build — toggle llamacpp-tts off→on in Capabilities → Plugins to enable new features (original reference, etc.)',
         backendStaleTip: 'Backend not reloaded — toggle the plugin off→on first',
         previewButton: 'Play',
+        stopPreview: 'Stop',
         synthesizing: 'Generating',
         playing: 'playing',
         previewTextPlaceholder: 'Preview text (optional)…',

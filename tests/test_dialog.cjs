@@ -3,7 +3,8 @@ const fs = require('node:fs')
 const assert = require('node:assert/strict')
 const vm = require('node:vm')
 const source = fs.readFileSync(require.resolve('../desktop/plugin.js'), 'utf8')
-let index, items, applied, preview, eventHandler
+let index, items, applied, preview, eventHandler, sample, stoppedPlayback
+const atom = value => ({ get: () => value, set: v => { value = v } })
 const invalidations = []
 const drafts = []
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
@@ -20,9 +21,10 @@ const status = data['llamacpp-tts-status']
 const live = { ...data['llamacpp-tts-models'], base_url: settings.base_url, online: true, preferred: 'drama3' }
 status.router = live
 function jsx(type, props) { items.push(props); return props }
-const {VoiceDialog: dialog, Chip} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\npreviewVoice = capturePreview; ({VoiceDialog, Chip})', {
+const {VoiceDialog: dialog, Chip, $playTarget, $phase} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\npreviewVoice = capturePreview; playSample = captureSample; stopPreview = captureStop; ({VoiceDialog, Chip, $playTarget, $phase})', {
   capturePreview: (...args) => { preview = args },
-  jsx, jsxs: jsx, atom: x => x, useValue: x => x, cn: () => '', usePluginI18n: () => x => x,
+  captureSample: id => { sample = id }, captureStop: () => { stoppedPlayback = true },
+  jsx, jsxs: jsx, atom, useValue: x => x.get(), cn: () => '', usePluginI18n: () => x => x,
   useState(value) {
     const id = index++
     if (!(id in drafts)) drafts[id] = value
@@ -38,19 +40,20 @@ const {VoiceDialog: dialog, Chip} = vm.runInNewContext(source.slice(source.index
 function render() { items = []; index = 0; dialog({}) }
 const label = name => items.find(p => p.children === name)
 const select = name => items.find(p => p['aria-label'] === name)
+const previewButton = () => items.find(p => p.label === 'previewButton' || p.label === 'stopPreview')
 render()
 assert(label('voicesHeading') && label('seed') && label('cloudHeading'))
 assert.equal(select('modelLabel').children.map(p => p.value).join(','), 'drama3,generic')
 select('modelLabel').onChange({target: {value: 'generic'}})
 render()
-assert(label('applyFirst') && label('▶ previewButton').disabled)
+assert(label('applyFirst') && previewButton().disabled)
 label('applyButton').onClick()
 assert.equal(applied.settings.model, 'generic')
 assert(!('seed' in applied.settings || 'n_predict' in applied.settings || applied.voice))
 Object.assign(settings, applied.settings, {profile: 'basic'})
 render()
 assert(!label('voicesHeading') && !label('seed') && !label('cloudHeading') && !label('cloneHeading'))
-assert(label('basicHint') && !label('▶ previewButton').disabled)
+assert(label('basicHint') && !previewButton().disabled)
 assert.equal(select('streamToggle').value, 'wav')
 assert(select('streamToggle').disabled)
 select('modelLabel').onChange({target: {value: 'drama3'}})
@@ -90,12 +93,12 @@ assert(!label('Sample')) // Still seeing the wrong URL's response.
 data['llamacpp-tts-models'] = live
 render()
 assert(label('Sample') && label('seed') && label('applyFirst'))
-assert(label('▶ previewButton').disabled && !label('applyButton').disabled)
+assert(previewButton().disabled && !label('applyButton').disabled)
 assert(chip().includes('statusOffline'))
 status.router = live
 settings.base_url = live.base_url
 render()
-assert(label('Sample') && !label('▶ previewButton').disabled)
+assert(label('Sample') && !previewButton().disabled)
 assert(chip().includes('Sample'))
 status.router = {...live, online: false, cached: true}
 render()
@@ -127,7 +130,7 @@ status.selected = {mode: 'voice', id: 'saved', title: 'Saved'}
 render()
 const choose = text => items.find(p => p.onClick && Array.isArray(p.children)
   && JSON.stringify(p.children[1]).includes(text)).onClick()
-const play = () => label('▶ previewButton').onClick()
+const play = () => previewButton().onClick()
 play()
 assert.deepEqual(preview, [null, '', true])
 items.find(p => p.placeholder === 'previewTextPlaceholder').onChange('Hello')
@@ -195,3 +198,43 @@ render()
 assert(select('voiceEdit').disabled && label('voiceEditReload'))
 assert(!label('backendStaleWarn'))
 console.log('Voice edit draft, independent save, cancel, and older backend guard passed')
+
+// All three actions are uniform native buttons; primary preview uses a line
+// icon too. The active action and main player can stop the active session.
+status.api = 7
+render()
+const rowPlay = select('previewTest')
+const rowSample = select('previewSample')
+pencil = select('voiceEdit')
+for (const [button, icon] of [[rowPlay, 'play'], [rowSample, 'waveform'], [pencil, 'pencil']]) {
+  assert.equal(button.style.width, 28)
+  assert.equal(button.style.height, 28)
+  assert.equal(button.children.name, icon)
+}
+assert.equal(previewButton().children.children[0].name, 'play')
+rowPlay.onClick({stopPropagation() {}})
+assert.equal(preview[0], 'sample')
+assert.equal(preview[3], 'row')
+rowSample.onClick({stopPropagation() {}})
+assert.equal(sample, 'sample')
+$playTarget.set({source: 'row', voiceId: 'sample'})
+$phase.set('playing')
+render()
+assert.equal(select('stopPreview').children.name, 'stop')
+assert(!select('stopPreview').disabled)
+assert(select('previewSample').disabled)
+assert.equal(previewButton().label, 'stopPreview')
+select('stopPreview').onClick({stopPropagation() {}})
+assert(stoppedPlayback)
+stoppedPlayback = false
+$playTarget.set({source: 'sample', voiceId: 'sample'})
+render()
+assert(select('previewTest').disabled)
+assert.equal(select('stopPreview').children.name, 'stop')
+previewButton().onClick()
+assert(stoppedPlayback)
+$playTarget.set(null)
+$phase.set('idle')
+render()
+assert(!select('previewTest').disabled && !select('previewSample').disabled)
+console.log('Uniform line icons and active-only stop controls passed')

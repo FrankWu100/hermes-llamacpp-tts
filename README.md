@@ -55,7 +55,9 @@ In Hermes Desktop, click 🎙 → **Voice settings**, enter a node URL and click
 
 The dialog shows the node you are editing. The status bar tracks the applied node. An unknown offline node has an empty picker. A previously reached node can show its last successful list while offline, with Apply and synthesis disabled. Cached IDs are stored per node under `<HERMES_HOME>/plugin-data/llamacpp-tts/nodes/`. Once a compatible model is available, its controls appear immediately. Apply the node and model before sending a preview.
 
-Use the pencil (✎) beside a reference voice to edit its custom name or note. Save the edit independently of Apply. Custom values replace the displayed title and description; clearing a field restores its original. The change does not select the voice or modify its reference audio or transcript.
+The voice row has Play (synthesized preview), waveform (original reference), and pencil (edit) actions. During a preview, the active action and the main Play button become Stop. Stop ends local playback and polling; the speech server may finish its already-started job.
+
+Use the pencil beside a reference voice to edit its custom name or note. Save the edit independently of Apply. Custom values replace the displayed title and description; clearing a field restores its original. The change does not select the voice or modify its reference audio or transcript.
 
 Switching to Basic keeps your Fish selection on disk and excludes the clip, transcript and Fish parameters from speech requests. Switching back restores the selection. Only use a trusted node because it receives your input and any active reference.
 
@@ -75,7 +77,7 @@ These anonymized examples show the earlier Fish layout. The plugin label and sto
 
 The bundled `llamacpp-tts:voice` skill uses two tools in the `llamacpp_tts` toolset. Enable the plugin in the active Hermes profile and start a fresh session. Desktop can stay closed. If the tools are unavailable, check the toolset for that platform in `hermes tools`. The plugin requires Hermes with plugin skills and `ConfigStore.active().patch_keys` support.
 
-If the skill is visible but the tools are missing, run `python install.py --check` from the extracted release to compare the installed files. Pass `--home` to target the same profile as the Agent. Check that `dashboard/tts_agent.py` exists and `register(ctx)` in the installed `__init__.py` calls `register_tools(ctx)`. Check `hermes plugins list` for version 0.3.3 and two registered tools. Restart the Agent/gateway and open a new session after updating. If the plugin loads but discovery still omits the tools, enable the `llamacpp_tts` toolset for that platform with `hermes tools`. Native tool registrations are in the plugin, so searching only the Hermes core repository does not verify their presence.
+If the skill is visible but the tools are missing, run `python install.py --check` from the extracted release to compare the installed files. Pass `--home` to target the same profile as the Agent. Check that `dashboard/tts_agent.py` exists and `register(ctx)` in the installed `__init__.py` calls `register_tools(ctx)`. Check `hermes plugins list` for version 0.3.4 and two registered tools. Restart the Agent/gateway and open a new session after updating. If the plugin loads but discovery still omits the tools, enable the `llamacpp_tts` toolset for that platform with `hermes tools`. Native tool registrations are in the plugin, so searching only the Hermes core repository does not verify their presence.
 
 | Ask Hermes | Tool | Example arguments |
 |---|---|---|
@@ -126,7 +128,7 @@ tts:
 
 The default directory is `<HERMES_HOME>/voices/llamacpp-tts/<voice_id>/`. Each voice contains one `reference.mp3` or `reference.wav`, a UTF-8 `reference.txt` transcript and `voice.json` metadata (title, description, tags, languages and source; optional `custom_name` and `custom_note` override the displayed title and description). Selection is stored by ID in `<HERMES_HOME>/plugin-data/llamacpp-tts/selected-voice.json`. This release uses a fresh namespace and library. Recreate voices in the new format. Existing folders are left untouched.
 
-Select a voice (◐) and click **Play** below the list to preview it with your text. **Apply** saves it as the active voice (●). Click the pending row again to cancel the selection. The row buttons ▶ and ♪ synthesize that voice or play its original clip.
+Select a voice (◐) and click **Play** below the list to preview it with your text. **Apply** saves it as the active voice (●). Click the pending row again to cancel the selection. The row Play and waveform buttons synthesize that voice or play its original clip.
 
 Use **Add voice** to create a reference voice from your own audio and matching transcript.
 
@@ -174,4 +176,5 @@ Run the regression tests from the plugin directory:
 ```bash
 python -m unittest discover -s tests -v
 node tests/test_dialog.cjs
+node tests/test_playback.cjs
 ```
