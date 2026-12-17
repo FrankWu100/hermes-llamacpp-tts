@@ -91,23 +91,7 @@ def setup(router, C) -> None:
 
     @router.post("/selected")
     def post_selected(payload: dict) -> dict:
-        vid = str((payload or {}).get("id") or "").strip()
-        if not vid:
-            return {"ok": False, "kind": "bad_request", "message": "id is required (voice id or 'none')"}
-        if vid.lower() == "none":
-            C._write_state({"voice_id": None})
-            return {"ok": True, "selected": {"mode": "none"}}
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", vid):
-            return {"ok": False, "kind": "bad_request", "message": f"invalid voice id: {vid!r}"}
-        voice = next((v for v in C._scan_voices() if v["id"] == vid), None)
-        if voice is None:
-            return {"ok": False, "kind": "not_found",
-                    "message": f"voice '{vid}' not found under {', '.join(C._voice_roots())}"}
-        if not voice.get("transcript"):
-            return {"ok": False, "kind": "incomplete_voice",
-                    "message": f"voice '{voice['title']}' has no reference transcript (reference.txt)"}
-        C._write_state({"voice_id": vid})
-        return {"ok": True, "selected": {"mode": "voice", "id": vid, "title": voice["title"]}}
+        return C._select_voice(str((payload or {}).get("id") or "").strip())
 
     @router.post("/clone")
     def post_clone(payload: dict) -> dict:

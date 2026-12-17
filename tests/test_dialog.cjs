@@ -98,3 +98,21 @@ assert(label('cachedHint') && select('modelLabel').value === 'drama3')
 assert(select('modelLabel').disabled && !label('seed') && !label('Sample'))
 assert(chip().includes('statusOffline'))
 console.log('Offline, reopen, draft isolation, reconnect and status bar passed')
+
+// A clean dialog follows settings changed by the agent. Keep unsaved URL edits.
+drafts.length = 0
+status.router = live
+status.selected = {mode: 'voice', id: 'sample', title: 'Sample'}
+render()
+assert(label('●') && label('Sample'))
+settings.model = 'generic'
+settings.profile = 'basic'
+status.selected = {mode: 'none'}
+render()
+assert(select('modelLabel').value === 'generic' && !label('voicesHeading'))
+edit(other)
+settings.model = 'drama3'
+settings.profile = 'fish'
+render()
+assert(items.find(p => p.placeholder === 'http://127.0.0.1:9932').value === other)
+console.log('Agent synchronization and unsaved draft preservation passed')

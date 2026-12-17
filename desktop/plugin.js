@@ -29,7 +29,7 @@ import {
   useValue
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 
 const ID = 'llamacpp-tts'
 
@@ -470,17 +470,9 @@ function VoiceDialog({ onClose }) {
   const fish = ready && chosen.profile === 'fish'
   const voicesQ = useQuery({
     queryKey: ['llamacpp-tts-voices'], queryFn: () => CTX.rest('/voices'),
-    enabled: fish
+    enabled: fish, refetchInterval: 15000
   })
   const voices = voicesQ.data?.ok ? voicesQ.data : { voices: [], selected: {} }
-
-  useEffect(() => {
-    if (!settings) return
-    if (nodeDraft === null) setNodeDraft({ base_url: settings.base_url || '', model: settings.model || '' })
-    if (paramsDraft === null) {
-      setParamsDraft({ n_predict: settings.n_predict, seed: settings.seed, chunk_chars: settings.chunk_chars })
-    }
-  }, [settings, nodeDraft, paramsDraft])
 
   // Staged voice selection: clicking a row only marks it pending (◐); the
   // footer Apply commits it together with the connection + parameter drafts
@@ -501,18 +493,13 @@ function VoiceDialog({ onClose }) {
     },
     onSuccess: (res) => {
       if (res && res.ok) {
-        // Seed the drafts from the authoritative response. Clearing them to
-        // null would let the refill effect re-populate from the still-stale
-        // status cache and snap the controls back to old values until the
-        // refetch lands (the "apply says ok but UI reverts" bug).
-        const s = res.settings
-        if (s) {
-          setNodeDraft({ base_url: s.base_url || '', model: s.model || '' })
-          setParamsDraft({ n_predict: s.n_predict, seed: s.seed, chunk_chars: s.chunk_chars })
-        } else {
-          setNodeDraft(null)
-          setParamsDraft(null)
-        }
+        // Follow active settings again once the save is reflected in the status query.
+        const saved = res.settings
+        if (saved) queryClient.setQueryData?.(['llamacpp-tts-status'], old =>
+          old ? { ...old, settings: saved } : old)
+        setNodeDraft(null)
+        setParamsDraft(null)
+        setProbeUrl(null)
         setPendingVoice(undefined)
         queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-status'] })
         queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
@@ -650,7 +637,7 @@ function VoiceDialog({ onClose }) {
   const backendApi = Number((status || {}).api || 0)
   const backendStale = backendApi < BACKEND_API_MIN
   const cloudBackendStale = backendStale
-  const selected = voices.selected || {}
+  const selected = (active && settings.profile === 'fish' ? status.selected : voices.selected) || {}
   const pd = paramsDraft || settings
   const nodeDirty = !active || chosen?.id !== settings.model
   const settingsDirty = nodeDirty || pd.chunk_chars !== settings.chunk_chars
@@ -749,11 +736,11 @@ function VoiceDialog({ onClose }) {
               }),
               ...(voices.voices || []).map((v) => jsxs('div', {
                 className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
-                  (v.current || pendingVoice === v.id) ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
+                  (selected.id === v.id || pendingVoice === v.id) ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
                   pendingVoice === v.id && 'ring-1 ring-(--ui-accent) ring-inset'),
                 onClick: () => setPendingVoice(pendingVoice === v.id ? undefined : v.id),
                 children: [
-                  jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: v.current ? '●' : (pendingVoice === v.id ? '◐' : '○') }),
+                  jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.id === v.id ? '●' : (pendingVoice === v.id ? '◐' : '○') }),
                   jsxs('div', { className: 'min-w-0 flex-1', children: [
                     jsx('div', { className: 'truncate font-medium', children: v.title || v.id }),
                     jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',

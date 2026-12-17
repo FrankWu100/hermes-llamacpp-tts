@@ -20,7 +20,7 @@ def install(home):
     if src == dest:
         return dest
     files = [src / "__init__.py", src / "plugin.yaml", src / "desktop/plugin.js",
-             src / "skills/llamacpp-tts/SKILL.md", src / "dashboard/manifest.json",
+             src / "skills/voice/SKILL.md", src / "dashboard/manifest.json",
              *sorted((src / "dashboard").glob("*.py"))]
     for path in files:
         target = dest / path.relative_to(src)

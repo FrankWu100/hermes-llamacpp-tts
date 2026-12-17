@@ -1,6 +1,6 @@
 # llama.cpp TTS for Hermes
 
-Choose a speech model from a llama.cpp-compatible API and use it for [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) speech synthesis. The optional Desktop dialog provides model selection and audio previews. The plugin bundles a `llamacpp-tts` skill for setup and troubleshooting.
+Choose a speech model from a llama.cpp-compatible API and use it for [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) speech synthesis. The optional Desktop dialog provides model selection and audio previews. The plugin bundles the `llamacpp-tts:voice` skill for controlling speech settings in conversation.
 
 | Model profile | Desktop controls | Speech request |
 |---|---|---|
@@ -68,6 +68,24 @@ These anonymized examples show the earlier Fish layout. The plugin label and sto
 | ![New settings](docs/screenshots/new-settings.webp) | ![Classic settings](docs/screenshots/classic-settings.webp) |
 
 </details>
+
+## Agent controls
+
+The bundled `llamacpp-tts:voice` skill uses two tools in the `llamacpp_tts` toolset. Enable the plugin in the active Hermes profile and start a fresh session. Desktop can stay closed. If the tools are unavailable, check the toolset for that platform in `hermes tools`. The plugin requires Hermes with plugin skills and `ConfigStore.active().patch_keys` support.
+
+| Ask Hermes | Tool | Example arguments |
+|---|---|---|
+| Which node, model and voice are active? | `llamacpp_tts_get` | `{"action":"status"}` |
+| List speech models on port 9932 | `llamacpp_tts_get` | `{"action":"models","base_url":"http://127.0.0.1:9932"}` |
+| List local voices and their tags | `llamacpp_tts_get` | `{"action":"voices"}` |
+| Switch the node and model together | `llamacpp_tts_set` | `{"base_url":"http://127.0.0.1:9932","model":"ggml-org/drama-3-GGUF:Q4_K_M"}` |
+| Use Sample 1 | `llamacpp_tts_set` | `{"voice_id":"Sample 1"}` |
+| Clear the Fish reference | `llamacpp_tts_set` | `{"voice_id":"none"}` |
+| Use shorter chunks | `llamacpp_tts_set` | `{"chunk_chars":120}` |
+
+Updates persist in the current profile. The tool checks the live model list, returns candidates for ambiguous names and leaves unspecified fields alone. It does not change the global TTS provider. A remote destination may require confirmation before use. Review the destination carefully because subsequent speech requests can include a private clip, transcript and credentials. Voice imports, cloning and deletion are outside these tools.
+
+Desktop polls status every 15 seconds with the dialog open and every 30 seconds when closed. Unsaved edits stay in the dialog. Configuration and voice selection are separate writes. If an update fails, check status before retrying.
 
 ## Configuration
 
@@ -140,7 +158,7 @@ __init__.py          # Hermes TTS provider
 plugin.yaml          # Plugin manifest
 dashboard/           # Modular settings, voices, cloud import and preview backend
 desktop/plugin.js    # Desktop settings UI; no build step required
-skills/llamacpp-tts/ # Bundled setup and troubleshooting guide
+skills/voice/ # Bundled setup and troubleshooting guide
 tests/               # Regression tests
 ```
 

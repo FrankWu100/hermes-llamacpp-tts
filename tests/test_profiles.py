@@ -1,4 +1,6 @@
 import base64
+import importlib.util
+import sys
 import io
 import json
 from pathlib import Path
@@ -40,10 +42,19 @@ class Profiles(unittest.TestCase):
 
     def test_registration(self):
         ctx = Mock()
-        impl.register(ctx)
+        from install import install
+        root = install(self.home)
+        spec = importlib.util.spec_from_file_location("test_tts_plugin", root / "__init__.py",
+                                                      submodule_search_locations=[str(root)])
+        plugin = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {spec.name: plugin}):
+            spec.loader.exec_module(plugin)
+            plugin.register(ctx)
+        self.assertEqual({c.kwargs["name"] for c in ctx.register_tool.call_args_list},
+                         {"llamacpp_tts_get", "llamacpp_tts_set"})
         self.assertEqual(ctx.register_tts_provider.call_args.args[0].name, "llamacpp-tts")
         name, path = ctx.register_skill.call_args.args
-        self.assertEqual(name, "llamacpp-tts")
+        self.assertEqual(name, "voice")
         self.assertTrue(path.is_file())
 
     def test_profiles(self):
@@ -134,7 +145,7 @@ class Profiles(unittest.TestCase):
         from install import install
         dest = install(self.home)
         self.assertTrue((dest / "dashboard/plugin_api.py").is_file())
-        self.assertTrue((dest / "skills/llamacpp-tts/SKILL.md").is_file())
+        self.assertTrue((dest / "skills/voice/SKILL.md").is_file())
         self.assertFalse((self.home / "skills").exists())
         self.assertFalse((dest / "tests").exists())
         state = Path(impl._state_file())

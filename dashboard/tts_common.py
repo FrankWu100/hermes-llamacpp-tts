@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import urllib.request
 from pathlib import Path
@@ -102,11 +103,30 @@ def _read_state() -> Optional[dict]:
 def _write_state(state: dict) -> None:
     path = _state_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.ui-tmp"
     with _STATE_LOCK:
-        with open(tmp, "wb") as fh:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as fh:
+            tmp = Path(fh.name)
             fh.write(json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
-        os.replace(tmp, path)
+        try:
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _select_voice(vid: str, *, check_only=False) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", vid):
+        return {"ok": False, "kind": "bad_request", "message": "Invalid voice ID"}
+    selected = {"mode": "none"}
+    if vid.lower() != "none":
+        row = next((v for v in _scan_voices() if v["id"] == vid), None)
+        if not row:
+            return {"ok": False, "kind": "not_found", "message": "Unknown voice ID"}
+        if not row["transcript"] or not _impl()._read_transcript(row["transcript"]):
+            return {"ok": False, "kind": "incomplete_voice", "message": "Missing reference transcript"}
+        selected = {"mode": "voice", "id": vid, "title": row["title"]}
+    if not check_only:
+        _write_state({"voice_id": selected.get("id")})
+    return {"ok": True, "selected": selected}
 
 
 def _current_selection() -> dict:
@@ -147,20 +167,38 @@ def _effective_settings() -> dict:
     return out
 
 
-def _write_setting(key: str, value: Any) -> Optional[str]:
-    from hermes_cli.config import set_config_value
-    try:
-        # set_config_value takes the string form and coerces to bool/int/float itself.
-        set_config_value(f"tts.{PLUGIN_NAME}.{key}", str(value), force=True)
-    except Exception as exc:
-        return f"failed to write tts.{PLUGIN_NAME}.{key}: {exc}"
-    return None
+def _save_settings(patch: dict) -> dict:
+    """Validate the entire patch before persisting it in one Hermes config update."""
+
+    changes = {}
+    for key, value in patch.items():
+        if key in _SETTING_STR_MAX:
+            valid = (isinstance(value, str) and 0 < len(value) <= _SETTING_STR_MAX[key]
+                     and not re.search(r"\s", value))
+            if valid and key == "base_url":
+                valid = bool(re.fullmatch(r"https?://[^\s?#]+", value))
+        elif key in _SETTING_RANGES:
+            lo, hi = _SETTING_RANGES[key]
+            valid = type(value) is int and lo <= value <= hi
+        elif key == "timeout":
+            valid = type(value) in (int, float) and 10 <= value <= 3600
+        else:
+            valid = False
+        if not valid:
+            return {"ok": False, "kind": "validation", "message": f"Invalid setting: {key}"}
+        changes[key] = value
+    if changes:
+        from hermes_cli.config_store import ConfigStore
+        ConfigStore.active().patch_keys(set_keys={f"tts.{PLUGIN_NAME}.{k}": v for k, v in changes.items()})
+        saved = _read_raw_llamacpp()
+        if saved is None or any(saved.get(k) != v for k, v in changes.items()):
+            return {"ok": False, "kind": "write", "message": "Could not verify saved settings. Check status."}
+    return {"ok": True, "settings": _effective_settings()}
 
 
 def _read_raw_llamacpp() -> Optional[dict]:
     """Ground truth for write verification: parse config.yaml straight from
-    disk (bypasses any store cache). ``None`` = unreadable, so the caller
-    skips verification instead of crying wolf; dict = ground truth."""
+    disk (bypasses any store cache). None indicates an unreadable file."""
     try:
         from hermes_cli.config import get_config_path
         try:

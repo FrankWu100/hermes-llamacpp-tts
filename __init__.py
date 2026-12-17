@@ -499,5 +499,9 @@ class LlamaCppTTSProvider(TTSProvider):
 
 
 def register(ctx) -> None:
+    from .dashboard.tts_agent import register_tools
+
     ctx.register_tts_provider(LlamaCppTTSProvider())
-    ctx.register_skill("llamacpp-tts", Path(__file__).parent / "skills" / "llamacpp-tts" / "SKILL.md")
+    ctx.register_skill("voice", Path(__file__).parent / "skills" / "voice" / "SKILL.md",
+                       description="Manage llama.cpp TTS nodes, models and local reference voices.")
+    register_tools(ctx)
