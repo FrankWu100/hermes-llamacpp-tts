@@ -1,5 +1,5 @@
 name: llamacpp-tts
-version: 0.2.0
+version: 0.2.1
 description: "Local speech synthesis through llama.cpp-compatible endpoints with optional Fish reference voices."
 author: Frank
 kind: standalone

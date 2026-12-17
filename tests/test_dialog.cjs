@@ -7,7 +7,7 @@ let index, items, applied
 const drafts = []
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
 const data = {
-  'llamacpp-tts-status': { ok: true, api: 5, settings },
+  'llamacpp-tts-status': { ok: true, api: 6, settings },
   'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample' }] },
   'llamacpp-tts-models': { ok: true, models: [
     { id: 'drama3', profile: 'fish', audio: true },
@@ -15,8 +15,11 @@ const data = {
     { id: 'stt', profile: 'basic', audio: false }
   ] }
 }
+const status = data['llamacpp-tts-status']
+const live = { ...data['llamacpp-tts-models'], base_url: settings.base_url, online: true, preferred: 'drama3' }
+status.router = live
 function jsx(type, props) { items.push(props); return props }
-const dialog = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\nVoiceDialog', {
+const {VoiceDialog: dialog, Chip} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\n({VoiceDialog, Chip})', {
   jsx, jsxs: jsx, atom: x => x, useValue: x => x, cn: () => '', usePluginI18n: () => x => x,
   useState(value) {
     const id = index++
@@ -25,7 +28,7 @@ const dialog = vm.runInNewContext(source.slice(source.indexOf('const ID ='), sou
   },
   useRef: () => ({}), useEffect: () => {}, useQuery: q => ({data: data[q.queryKey[0]]}),
   useMutation: () => ({ mutate: p => { applied = p } }),
-  Dialog: 1, DialogContent: 2, DialogFooter: 3, DialogHeader: 4, DialogTitle: 5
+  Tip: 0, Dialog: 1, DialogContent: 2, DialogFooter: 3, DialogHeader: 4, DialogTitle: 5
 })
 function render() { items = []; index = 0; dialog({}) }
 const label = name => items.find(p => p.children === name)
@@ -52,3 +55,46 @@ Object.assign(settings, applied.settings, {profile: 'fish'})
 render()
 assert(label('Sample') && label('cloneHeading') && label('cloudHeading') && label('seed'))
 console.log('Dialog switch Fish → Basic → Fish passed')
+
+const edit = url => items.find(p => p.placeholder === 'http://127.0.0.1:9932').onChange(url)
+const offline = url => ({ok: true, base_url: url, online: false, models: []})
+const chip = () => { items = []; Chip(); return items.find(p => p.type === 'button').children }
+const bad = 'http://localhost:9931'
+const other = 'http://localhost:9930'
+status.selected = {mode: 'voice', title: 'Sample'}
+settings.base_url = bad
+status.router = offline(bad)
+drafts.length = 0
+render()
+assert(label('offlineHint') && select('modelLabel').value === '')
+assert(!label('voicesHeading') && !label('seed') && label('applyButton').disabled)
+assert(chip().includes('statusOffline'))
+render()
+edit(other)
+render()
+assert(label('unchecked') && select('modelLabel').disabled)
+label('refresh').onClick()
+data['llamacpp-tts-models'] = offline(other)
+render()
+assert(label('offlineHint') && !label('voicesHeading'))
+edit(live.base_url)
+render()
+label('refresh').onClick()
+render()
+assert(!label('Sample')) // Still seeing the wrong URL's response.
+data['llamacpp-tts-models'] = live
+render()
+assert(label('Sample') && label('seed') && label('applyFirst'))
+assert(label('▶ previewButton').disabled && !label('applyButton').disabled)
+assert(chip().includes('statusOffline'))
+status.router = live
+settings.base_url = live.base_url
+render()
+assert(label('Sample') && !label('▶ previewButton').disabled)
+assert(chip().includes('Sample'))
+status.router = {...live, online: false, cached: true}
+render()
+assert(label('cachedHint') && select('modelLabel').value === 'drama3')
+assert(select('modelLabel').disabled && !label('seed') && !label('Sample'))
+assert(chip().includes('statusOffline'))
+console.log('Offline, reopen, draft isolation, reconnect and status bar passed')

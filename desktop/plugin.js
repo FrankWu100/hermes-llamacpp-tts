@@ -55,7 +55,7 @@ const RPC_TIMEOUT_MS = 35000
  *  hot-reloads on save but the gateway only re-imports the backend on a
  *  plugin toggle — when the running gateway is older the dialog warns
  *  instead of mystery-404ing on newer features. */
-const BACKEND_API_MIN = 5
+const BACKEND_API_MIN = 6
 
 const FISH_VOICE_LIBRARY = 'https://fish.audio/app/voice-library/'
 const FISH_TERMS = 'https://fish.audio/terms/'
@@ -424,6 +424,10 @@ function FishLink({ url, t, children }) {
 
 // ---------------------------------------------------------------- settings dialog
 
+function nodeKey(url) {
+  return (url || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '')
+}
+
 function VoiceDialog({ onClose }) {
   const t = usePluginI18n(ID)
   const busy = useValue($busy)
@@ -440,19 +444,35 @@ function VoiceDialog({ onClose }) {
     queryFn: () => CTX.rest('/status'),
     refetchInterval: 15000
   })
+  const status = statusQ.data?.ok ? statusQ.data : null
+  const settings = status?.settings
+  const nd = nodeDraft || settings || {}
+  const base = nodeKey(nd.base_url)
+  const active = base === nodeKey(settings?.base_url)
+  const probing = !active && !!base && probeUrl === base
   const modelsQ = useQuery({
     queryKey: ['llamacpp-tts-models', probeUrl],
-    queryFn: () => CTX.rest(probeUrl ? `/models?base_url=${encodeURIComponent(probeUrl)}` : '/models')
+    queryFn: () => CTX.rest('/models?base_url=' + encodeURIComponent(probeUrl)),
+    enabled: probing, retry: false
   })
-
-  const status = (statusQ.data && statusQ.data.ok) ? statusQ.data : null
-  const settings = status ? status.settings : null
+  // Never combine an edited address with another node's list, even for a frame.
+  const discovery = active ? status?.router : probing ? modelsQ.data : null
+  const result = discovery?.base_url === base ? discovery : null
+  const checking = probing && (modelsQ.isFetching || modelsQ.isPending)
+  const online = !!result?.online && !checking && !(active ? statusQ.isError : modelsQ.isError)
+  const options = (checking ? [] : result?.models || []).filter(m => m.audio !== false)
+    .sort((a, b) => Number(b.status === 'loaded') - Number(a.status === 'loaded'))
+  const chosen = options.find(m => m.id === nd.model)
+    || options.find(m => m.id === (active ? settings?.model : result?.preferred))
+    || (online && options.find(m => m.id === settings?.model))
+    || (options.length === 1 || !online ? options[0] : null)
+  const ready = online && !!chosen
+  const fish = ready && chosen.profile === 'fish'
   const voicesQ = useQuery({
     queryKey: ['llamacpp-tts-voices'], queryFn: () => CTX.rest('/voices'),
-    enabled: settings?.profile === 'fish'
+    enabled: fish
   })
   const voices = voicesQ.data?.ok ? voicesQ.data : { voices: [], selected: {} }
-  const modelsData = (modelsQ.data && modelsQ.data.ok) ? modelsQ.data : null
 
   useEffect(() => {
     if (!settings) return
@@ -494,9 +514,7 @@ function VoiceDialog({ onClose }) {
           setParamsDraft(null)
         }
         setPendingVoice(undefined)
-        setProbeUrl(null)
         queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-status'] })
-        queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-models'] })
         queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
         host.notify({ kind: 'info', message: t('applyDone') })
       } else {
@@ -626,7 +644,6 @@ function VoiceDialog({ onClose }) {
     })
   }
 
-  const router = status.router
   // The frontend hot-reloads but the backend only re-imports on a plugin
   // toggle; /status carries an API version so an older gateway surfaces a
   // hint instead of mystery 404s (e.g. the ♪ sample button).
@@ -634,23 +651,16 @@ function VoiceDialog({ onClose }) {
   const backendStale = backendApi < BACKEND_API_MIN
   const cloudBackendStale = backendStale
   const selected = voices.selected || {}
-  const online = modelsData ? Boolean(modelsData.online) : Boolean(router && router.online)
-  const nd = nodeDraft || { base_url: settings.base_url || '', model: settings.model || '' }
-  const pd = paramsDraft || { n_predict: settings.n_predict, seed: settings.seed, chunk_chars: settings.chunk_chars }
-  const nodeDirty = nd.base_url !== settings.base_url || nd.model !== settings.model
-  const models = modelsData?.models || []
-  const profile = nd.model === settings.model
-    ? settings.profile : models.find((m) => m.id === nd.model)?.profile
-  const fish = profile === 'fish'
+  const pd = paramsDraft || settings
+  const nodeDirty = !active || chosen?.id !== settings.model
   const settingsDirty = nodeDirty || pd.chunk_chars !== settings.chunk_chars
     || (fish && (pd.n_predict !== settings.n_predict || pd.seed !== settings.seed))
-  // An omitted output modality is unknown. Keep those IDs selectable.
-  const audioModels = models
-    .filter((m) => m.audio !== false)
-    .sort((a, b) => (b.status === 'loaded' ? 1 : 0) - (a.status === 'loaded' ? 1 : 0))
-  const options = (nd.model && !audioModels.some((m) => m.id === nd.model))
-    ? [{ id: nd.model, status: '' }, ...audioModels]
-    : audioModels
+  const unchecked = !active && !probing
+  const stateKey = unchecked ? 'unchecked' : checking ? 'checking' : online ? 'statusOnline' : 'statusOffline'
+  const hint = unchecked ? 'refreshHint' : checking ? 'checking'
+    : !online ? (options.length ? 'cachedHint' : 'offlineHint')
+    : !chosen ? (options.length ? 'chooseModel' : 'noModels')
+    : nodeDirty ? 'applyFirst' : fish ? 'modelHint' : 'basicHint'
 
   return jsx(Dialog, {
     open: true,
@@ -660,7 +670,7 @@ function VoiceDialog({ onClose }) {
         jsx('span', { children: t('dialogTitle') }),
         jsx('span', { className: 'ml-2 inline-flex items-center gap-1.5 text-xs font-normal text-(--ui-text-tertiary)', children: [
           jsx(Dot, { ok: online }),
-          jsx('span', { children: online ? t('statusOnline') : t('statusOffline') })
+          jsx('span', { children: t(stateKey) })
         ] })
       ] }) }),
 
@@ -678,21 +688,31 @@ function VoiceDialog({ onClose }) {
             jsx(TextInput, {
               value: nd.base_url,
               placeholder: 'http://127.0.0.1:9932',
-              onChange: (v) => setNodeDraft({ ...nd, base_url: v })
+              disabled: applyAllM.isPending,
+              onChange: (v) => {
+                setNodeDraft({ base_url: v, model: '' })
+                setProbeUrl(null)
+                setPendingVoice(undefined)
+                setCloudInfo(null)
+                setCloudRights(false)
+              }
             }),
             jsx(Button, {
-              title: t('testTip'),
+              title: t('refreshTip'),
+              disabled: !base || checking || applyAllM.isPending,
               onClick: () => {
-                setProbeUrl(nd.base_url)
-                queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-models', nd.base_url] })
+                if (active) statusQ.refetch()
+                else if (probing) modelsQ.refetch()
+                else setProbeUrl(base)
               },
-              children: t('testButton')
+              children: checking || (active && statusQ.isFetching) ? '…' : t('refresh')
             }),
             // Native select styled exactly like TextInput: the SDK SelectTrigger
             // carries its own (taller) sizing classes that can't be reliably
             // overridden, so the row controls now share one look/height.
             jsx('select', {
-              value: nd.model,
+              value: chosen?.id || '',
+              disabled: !online || !options.length || applyAllM.isPending,
               'aria-label': t('modelLabel'),
               onChange: (e) => {
                 setNodeDraft({ ...nd, model: e.target.value })
@@ -701,17 +721,19 @@ function VoiceDialog({ onClose }) {
                 setCloudRights(false)
               },
               className: 'min-w-0 flex-1 rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)',
-              children: options.map((m) =>
-                jsx('option', { value: m.id, children: m.status ? `${m.id} · ${m.status}` : m.id }, m.id)
-              )
+              children: [
+                ...(!chosen ? [jsx('option', { value: '', disabled: true, children: options.length ? t('chooseModel') : '—' }, 'empty')] : []),
+                ...options.map((m) =>
+                jsx('option', { value: m.id, children: m.status ? `${m.id} · ${m.status}` : m.id }, m.id))
+              ]
             })
           ] }),
-          jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t(nodeDirty ? 'applyFirst' : fish ? 'modelHint' : 'basicHint') })
+          jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t(hint) })
         ] }),
 
         // ---- voices
-        jsxs('div', { className: 'flex flex-col gap-1.5', children: [
-          fish && !nodeDirty && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+        ready && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+          fish && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
             jsx(SectionTitle, { children: t('voicesHeading') }),
             !voicesQ.data?.ok && jsx('div', { children: t(voicesQ.isPending ? 'loading' : 'backendError') }),
             jsxs('div', { className: 'llamacpp-tts-scroll rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '11rem', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
@@ -749,7 +771,7 @@ function VoiceDialog({ onClose }) {
                     type: 'button',
                     title: backendStale ? t('backendStaleTip') : t('previewSample'),
                     className: 'rounded px-1.5 py-0.5 text-xs hover:bg-(--chrome-action-hover)',
-                    disabled: nodeDirty || applyAllM.isPending || busy || phase === 'playing' || backendStale,
+                    disabled: applyAllM.isPending || busy || phase === 'playing' || backendStale,
                     onClick: (e) => { e.stopPropagation(); playSample(v.id) },
                     children: '♪'
                   })
@@ -800,7 +822,7 @@ function VoiceDialog({ onClose }) {
         ] }),
 
         // ---- clone: add a new reference voice from a user clip
-        fish && !nodeDirty && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+        fish && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsxs('div', { className: 'flex items-center justify-between', children: [
             jsx(SectionTitle, { children: t('cloneHeading') }),
             jsx(Button, {
@@ -849,7 +871,7 @@ function VoiceDialog({ onClose }) {
         ] }),
 
         // ---- cloud: import a reference voice from Fish Audio
-        fish && !nodeDirty && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+        fish && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
             jsx(SectionTitle, { children: t('cloudHeading') }),
             jsx(FishLink, { url: FISH_VOICE_LIBRARY, t, children: t('cloudBrowse') + ' ↗' })
@@ -920,7 +942,7 @@ function VoiceDialog({ onClose }) {
         ] }),
 
         // ---- synthesis parameters
-        jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+        ready && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsx(SectionTitle, { children: t('settingsHeading') }),
           fish && jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
             jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: `n_predict · ${pd.n_predict}` }),
@@ -953,14 +975,14 @@ function VoiceDialog({ onClose }) {
       jsx(DialogFooter, { children: jsxs('div', { className: 'flex items-center justify-end gap-1.5', children: [
         jsx(Button, {
           kind: 'accent',
-          disabled: applyAllM.isPending || !(settingsDirty || (fish && pendingVoice !== undefined)),
+          disabled: !ready || applyAllM.isPending || !(settingsDirty || (fish && pendingVoice !== undefined)),
           onClick: () => applyAllM.mutate({
             settings: {
-              base_url: nd.base_url, model: nd.model,
+              base_url: nd.base_url.trim(), model: chosen.id,
               chunk_chars: pd.chunk_chars,
               ...(fish ? { n_predict: pd.n_predict, seed: pd.seed } : {})
             },
-            voice: fish && !nodeDirty ? pendingVoice : undefined
+            voice: fish ? pendingVoice : undefined
           }),
           children: applyAllM.isPending ? '…' : t('applyButton')
         }),
@@ -976,13 +998,19 @@ function Chip() {
   const t = usePluginI18n(ID)
   const phase = useValue($phase)
   const open = useValue($dialogOpen)
-  const statusQ = useQuery({ queryKey: ['llamacpp-tts-status'], queryFn: () => CTX.rest('/status') })
-  const selected = statusQ.data && statusQ.data.ok ? statusQ.data.selected : null
-  const label = selected && selected.mode === 'voice'
-    ? (selected.title || selected.id)
-    : t('defaultVoiceShort')
+  const statusQ = useQuery({
+    queryKey: ['llamacpp-tts-status'], queryFn: () => CTX.rest('/status'),
+    refetchInterval: open ? false : 30000
+  })
+  const status = statusQ.data
+  const selected = status?.selected
+  const available = status?.router?.models?.some(m => m.id === status.settings?.model && m.audio !== false)
+  const label = statusQ.isPending ? '…'
+    : statusQ.isError || !status?.router?.online ? t('statusOffline')
+    : !available ? t('noModel')
+    : selected?.mode === 'voice' ? selected.title || selected.id : t('defaultVoiceShort')
   return jsx(Tip, {
-    label: t('chipTip'),
+    label: [t('chipTip'), status?.settings?.base_url, status?.settings?.model].filter(Boolean).join(' · '),
     children: jsxs('span', { className: 'inline-flex h-full items-center', children: [
       jsx('button', {
         className: cn(
@@ -1022,12 +1050,19 @@ export default {
       provider: 'Provider',
       connectionHeading: '連線(API node & 模型)',
       nodeLabel: 'API node',
-      testButton: '測試',
-      testTip: '測試這個 node 並抓取模型清單',
+      refreshTip: '重新連線並取得此節點的模型清單',
+      unchecked: '尚未檢查',
+      checking: '連線中…',
+      refreshHint: '按「重新整理」取得此節點的模型。',
+      offlineHint: '無法取得此節點的模型清單，請確認網址並重新整理。',
+      cachedHint: '離線中，僅顯示上次取得的模型。連線後才能套用或試聽。',
+      chooseModel: '選擇模型',
+      noModels: '此節點沒有可選的語音模型。',
+      noModel: '模型不可用',
       modelLabel: '模型',
       modelHint: '支援參考音色與串流試聽。',
       basicHint: '基本 WAV 合成。此模式不會傳送參考音色或 Fish 專用參數。',
-      applyFirst: '請先套用連線與模型，再試聽或管理音色。',
+      applyFirst: '套用連線與模型後即可試聽合成語音。',
       voicesHeading: '聲音',
       voicesRoots: '儲存位置',
       defaultVoice: '預設聲音(無參考)',
@@ -1102,12 +1137,19 @@ export default {
         provider: 'Provider',
         connectionHeading: 'Connection (API node & model)',
         nodeLabel: 'API node',
-        testButton: 'Test',
-        testTip: 'Test this node and fetch its model list',
+        refreshTip: 'Reconnect and fetch models from this node',
+        unchecked: 'unchecked',
+        checking: 'Connecting…',
+        refreshHint: 'Click Refresh to fetch models from this node.',
+        offlineHint: 'Cannot fetch models. Check the node URL and click Refresh.',
+        cachedHint: 'Offline. Showing saved models. Reconnect to apply or preview.',
+        chooseModel: 'Select a model',
+        noModels: 'No speech models available on this node.',
+        noModel: 'No model',
         modelLabel: 'Model',
         modelHint: 'Reference voices and streaming previews enabled.',
         basicHint: 'Basic WAV synthesis. Reference audio and Fish settings are omitted.',
-        applyFirst: 'Apply the node and model before previewing or managing voices.',
+        applyFirst: 'Apply the node and model to enable speech previews.',
         voicesHeading: 'Voices',
         voicesRoots: 'Storage',
         defaultVoice: 'Default voice (no reference)',

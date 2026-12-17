@@ -18,15 +18,18 @@ The plugin recognizes Drama-3 and S2 Pro by model ID. [Drama-3 GGUF](https://hug
 
 ## Installation
 
-1. Copy this directory to `~/.hermes/plugins/llamacpp-tts/` (or the corresponding directory under your Hermes home).
-2. Enable the plugin:
+From the extracted repository directory, run:
 
-   ```bash
-   hermes plugins enable llamacpp-tts
-   ```
+```sh
+python install.py
+hermes plugins enable llamacpp-tts
+```
 
-   Alternatively, add `llamacpp-tts` to `plugins.enabled` in your Hermes configuration.
-3. For desktop integration, restart Hermes Desktop and enable **Capabilities → Plugins**. Desktop plugins are disabled by default.
+The installer uses `HERMES_HOME` when set. Otherwise it uses `%LOCALAPPDATA%\hermes` on Windows or `~/.hermes` on macOS and Linux. For another profile, run `python install.py --home "<profile directory>"` and enable the plugin in that same profile. Running the installer again updates plugin files and preserves settings and voices.
+
+For manual installation, copy `__init__.py`, `plugin.yaml`, `dashboard/`, `desktop/` and `skills/` together into `<HERMES_HOME>/plugins/llamacpp-tts/`. The plugin registers its bundled skill. No separate global skill installation is needed.
+
+Restart Hermes Desktop and enable **llama.cpp TTS** under **Capabilities → Plugins**. If the earlier Drama-3 plugin is still enabled, disable it to avoid duplicate microphone buttons.
 
 ## Quick Start
 
@@ -48,7 +51,9 @@ You can also activate the provider from the CLI:
 hermes config set tts.provider llamacpp-tts
 ```
 
-In Hermes Desktop, click 🎙 → **Voice settings**, enter the node URL and click **Test**. Choose a model, click **Apply**, then **Play**. The picker lists models from `GET /v1/models` with audio or unspecified output and keeps your configured model visible. A listed ID still needs a working speech endpoint.
+In Hermes Desktop, click 🎙 → **Voice settings**, enter a node URL and click **Refresh**. Choose a model, click **Apply**, then **Play**. Refresh reads `GET /v1/models` and shows models with audio or unspecified output. Listing a model does not guarantee successful synthesis.
+
+The dialog shows the node you are editing. The status bar tracks the applied node. An unknown offline node has an empty picker. A previously reached node can show its last successful list while offline, with Apply and synthesis disabled. Cached IDs are stored per node under `<HERMES_HOME>/plugin-data/llamacpp-tts/nodes/`. Once a compatible model is available, its controls appear immediately. Apply the node and model before sending a preview.
 
 Switching to Basic keeps your Fish selection on disk and excludes the clip, transcript and Fish parameters from speech requests. Switching back restores the selection. Only use a trusted node because it receives your input and any active reference.
 

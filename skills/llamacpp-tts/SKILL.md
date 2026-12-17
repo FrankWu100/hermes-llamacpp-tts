@@ -10,7 +10,7 @@ Use the active Hermes profile. Read only the relevant settings under `tts.llamac
 ## Connect and preview
 
 1. Check that `llamacpp-tts` is enabled. Use `hermes config set tts.provider llamacpp-tts` when the user wants to make it the active provider.
-2. In Desktop, open 🎙 → Voice settings. Enter the trusted server URL, click Test, choose the exact model ID, then Apply. From the CLI use `hermes config set tts.llamacpp-tts.model "<id>"`. Confirm the saved value.
+2. In Desktop, open 🎙 → Voice settings. Enter the trusted server URL, click Refresh, choose the exact model ID, then Apply. From the CLI use `hermes config set tts.llamacpp-tts.model "<id>"`. Confirm the saved value.
 3. Check `GET /v1/models` for IDs. An omitted output modality means unknown. An audio listing alone does not guarantee speech synthesis. Preview a short sentence with Play and confirm a valid WAV response before troubleshooting streaming.
 4. A new server receives the text and, for a selected Fish reference, the clip and transcript. Confirm the destination before using private content.
 

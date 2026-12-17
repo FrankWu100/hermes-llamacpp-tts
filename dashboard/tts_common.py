@@ -10,6 +10,8 @@ untracked copies would keep serving stale code after a remount.
 
 from __future__ import annotations
 
+import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -175,22 +177,71 @@ def _read_raw_llamacpp() -> Optional[dict]:
 
 # ------------------------------------------------------------- router health
 
-def _probe_router(base_url: str, model: str) -> dict:
-    base = base_url.rstrip("/").removesuffix("/v1")
-    out = {"base_url": base, "online": False, "model": model, "model_state": ""}
+def _node_cache(base: str) -> Path:
+    key = hashlib.sha256(base.encode()).hexdigest()
+    return Path(_state_file()).parent / "nodes" / (key + ".json")
+
+
+def _read_node(path: Path) -> dict:
     try:
-        with urllib.request.urlopen(f"{base}/health", timeout=2) as resp:
-            out["online"] = resp.status == 200
-    except Exception:
-        pass  # A compatible speech server may omit /health.
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("ids"), list):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _remember_node(path: Path, ids: list, model: str) -> str:
+    with _STATE_LOCK:
+        old = _read_node(path)
+        preferred = model if model in ids else old.get("preferred", "")
+        data = {"ids": ids, "preferred": preferred if preferred in ids else ""}
+        if data != old:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                tmp.replace(path)
+            except OSError:
+                pass  # A read-only profile can still use live results.
+        return data["preferred"]
+
+
+def _probe_router(base_url: str, model: str = "") -> dict:
+    """One discovery contract for the active status chip and draft node picker."""
+    base = base_url.strip().rstrip("/").removesuffix("/v1")
+    if not re.fullmatch(r"https?://[^\s?#]+", base):
+        return {"ok": False, "kind": "bad_request", "message": "Invalid node URL"}
+    path = _node_cache(base)
+    cfg = _llamacpp_cfg()
+    result = {"ok": True, "base_url": base, "online": False, "cached": False,
+              "model": model, "model_state": "", "models": [], "preferred": ""}
     try:
         with urllib.request.urlopen(f"{base}/v1/models", timeout=3) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
-        out["online"] = True
-        for item in (data.get("data") or []):
-            if str(item.get("id")) == model:
-                out["model_state"] = str((item.get("status") or {}).get("value") or "")
-                break
-    except Exception:
-        pass
-    return out
+            data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise ValueError("Expected a model list")
+        rows = []
+        for item in data["data"]:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip()
+            if not mid:
+                continue
+            status = item.get("status")
+            state = str(status.get("value") or "") if isinstance(status, dict) else ""
+            arch = item.get("architecture") or {}
+            outputs = arch.get("output_modalities") or item.get("output_modalities") or []
+            rows.append({"id": mid, "status": state, "audio": "audio" in outputs if outputs else None,
+                         "profile": _impl()._model_profile(mid, cfg)})
+            if mid == model:
+                result["model_state"] = state
+        ids = [row["id"] for row in rows if row["audio"] is not False]
+        result.update(online=True, models=rows, preferred=_remember_node(path, ids, model))
+    except (OSError, http.client.HTTPException, ValueError, TypeError, AttributeError):
+        old = _read_node(path)
+        rows = [{"id": mid, "audio": None, "status": "", "profile": _impl()._model_profile(mid, cfg)}
+                for mid in old.get("ids", []) if isinstance(mid, str)]
+        result.update(cached=bool(rows), models=rows, preferred=old.get("preferred", ""))
+    return result
