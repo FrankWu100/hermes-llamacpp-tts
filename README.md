@@ -31,20 +31,47 @@ The server must support the selected profile. Drama-3 is the default; S2 Pro com
 
 **Requirements:** Hermes Agent with plugin support, a running compatible speech API (`/v1/audio/speech`), and FFmpeg/ffprobe for reference audio processing. Hermes Desktop is optional.
 
-Download this repository and run:
+### Option 1 — Git installation (recommended)
+
+```bash
+hermes plugins install FrankWu100/hermes-llamacpp-tts --no-enable
+```
+
+For later updates, use:
+
+```bash
+hermes plugins update llamacpp-tts
+```
+
+### Option 2 — Manual installation
+
+[Download the ZIP](https://github.com/FrankWu100/hermes-llamacpp-tts/archive/refs/heads/main.zip), extract it, then run from the extracted directory:
 
 ```bash
 python install.py
+```
+
+To update a manual installation, download the latest files and run the installer again. See the [migration notes](docs/development.md#installation-and-updates) when switching to Git installation.
+
+### Enable and configure (both methods)
+
+```bash
 hermes plugins enable llamacpp-tts
 hermes config set tts.provider llamacpp-tts
 ```
 
-Restart the Agent. In Desktop, enable **llama.cpp TTS** under **Capabilities → Plugins**, then click the microphone icon.
+Restart the Agent or start a fresh session after the plugin is loaded. In Desktop, enable **llama.cpp TTS** under **Capabilities → Plugins**, then click the microphone icon.
 
-- **API endpoint:** e.g. `http://127.0.0.1:9932`
-- **Example model:** [Drama-3 GGUF](https://huggingface.co/ggml-org/drama-3-GGUF) (`ggml-org/drama-3-GGUF:Q4_K_M`)
+Enter your API endpoint, click **Refresh**, choose a model, then **Apply** and **Play**.
 
-Enter your server address, click **Refresh**, choose a model, then **Apply** and **Play**. For headless use, see the configuration guide.
+For CLI-only use, configure the endpoint and model directly:
+
+```bash
+hermes config set tts.llamacpp-tts.base_url http://127.0.0.1:9932
+hermes config set tts.llamacpp-tts.model "ggml-org/drama-3-GGUF:Q4_K_M"
+```
+
+Replace these examples with your server address and model ID. The default model is [Drama-3 GGUF](https://huggingface.co/ggml-org/drama-3-GGUF).
 
 Use a trusted server: speech requests can contain your text and active reference audio.
 

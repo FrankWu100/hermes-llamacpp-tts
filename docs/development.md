@@ -4,6 +4,22 @@
 
 ## Installation and Updates
 
+### Git-managed installation
+
+Use Hermes's native plugin commands from the desired profile:
+
+```sh
+hermes plugins install FrankWu100/hermes-llamacpp-tts --no-enable
+hermes plugins enable llamacpp-tts
+hermes config set tts.provider llamacpp-tts
+```
+
+The installer may preserve the previous enable state when replacing an existing plugin; explicitly enable it afterwards. For updates, run `hermes plugins check-updates` and `hermes plugins update llamacpp-tts`. A new session may be required to load updated Python tools and skills.
+
+If migrating from a manual installation, back up the previous plugin directory outside the active `plugins/` directory before installing from Git. Keep the existing Hermes configuration, `voices/llamacpp-tts/` and `plugin-data/llamacpp-tts/`. Do not mix the manual installer with an existing Git-managed installation.
+
+### Manual installation
+
 From the extracted repository directory, run:
 
 ```sh
@@ -23,7 +39,7 @@ If the skill is visible but the tools are missing, run `python install.py --chec
 
 ## Desktop Synchronization
 
-After a successful settings or voice change, the plugin broadcasts a Hermes event and Desktop refreshes immediately. Opening settings also refreshes. The existing 15/30-second polling remains as a fallback for separate processes or missed events. The status tool and the microphone tooltip include the selection file path for profile troubleshooting. Unsaved edits stay in the dialog. Configuration and voice selection are separate writes. If an update fails, check status before retrying.
+After a successful settings or voice change, the plugin broadcasts a Hermes event and Desktop refreshes immediately. Opening settings also refreshes. The existing 15/30-second polling remains as a fallback for separate processes or missed events. For profile troubleshooting, the status tool reports the selection file path; compare it with the active Desktop profile's Hermes home. Unsaved edits stay in the dialog. Configuration and voice selection are separate writes. If an update fails, check status before retrying.
 
 ## Development
 
@@ -37,6 +53,12 @@ tests/               # Regression tests
 ```
 
 Frontend changes are hot-reloaded. To reload backend changes, disable and re-enable the plugin from **Capabilities → Plugins**.
+
+Run Hermes's native diagnostic command from the repository, if available:
+
+```sh
+hermes plugins doctor . --ci
+```
 
 Run the regression tests from the plugin directory:
 

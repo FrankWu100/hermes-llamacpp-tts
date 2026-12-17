@@ -1,8 +1,11 @@
 name: llamacpp-tts
-version: 0.3.5
+version: 0.3.6
 description: "Local speech synthesis through llama.cpp-compatible endpoints with optional Fish reference voices."
 author: Frank
 kind: standalone
 manifest_version: 2
 api_version: 1
 tags: [voice, tts, llama.cpp, drama-3, local, openai-compatible]
+provides_tools:
+  - llamacpp_tts_get
+  - llamacpp_tts_set

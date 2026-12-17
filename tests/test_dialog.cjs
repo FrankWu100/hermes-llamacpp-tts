@@ -238,3 +238,12 @@ $phase.set('idle')
 render()
 assert(!select('previewTest').disabled && !select('previewSample').disabled)
 console.log('Uniform line icons and active-only stop controls passed')
+
+// The microphone tooltip is a concise settings affordance, not a dump of
+// server details or the user's private local filesystem path.
+status.selection_file = 'C:/Users/Example/private/selected-voice.json'
+chip()
+assert(items.some(p => p.label === 'chipTip'))
+assert(!JSON.stringify(items).includes(status.selection_file))
+assert(!JSON.stringify(items).includes(settings.base_url))
+console.log('Concise status bar tooltip passed')

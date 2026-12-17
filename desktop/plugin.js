@@ -1115,7 +1115,7 @@ function Chip() {
     : !available ? t('noModel')
     : selected?.mode === 'voice' ? selected.title || selected.id : t('defaultVoiceShort')
   return jsx(Tip, {
-    label: [t('chipTip'), status?.settings?.base_url, status?.settings?.model, status?.selection_file].filter(Boolean).join(' · '),
+    label: t('chipTip'),
     children: jsxs('span', { className: 'inline-flex h-full items-center', children: [
       jsx('button', {
         className: cn(
