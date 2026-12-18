@@ -20,7 +20,7 @@ except ImportError:  # pragma: no cover
     TTSProvider = object  # type: ignore[assignment,misc]
 
 logger = logging.getLogger("llamacpp_tts")
-PROVIDER_REVISION = "0.3.10"
+PROVIDER_REVISION = "0.3.11"
 
 
 class StreamNotSupported(RuntimeError):

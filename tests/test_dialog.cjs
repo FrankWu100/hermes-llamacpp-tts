@@ -8,7 +8,7 @@ const atom = value => ({ get: () => value, set: v => { value = v } })
 const invalidations = []
 const drafts = []
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
-const runtime = {role: "dashboard", revision: "0.3.10", pid: 1234, loaded_at: 10, config_writer: "modern"}
+const runtime = {role: "dashboard", revision: "0.3.11", pid: 1234, loaded_at: 10, config_writer: "modern"}
 const data = {
   'llamacpp-tts-status': { ok: true, api: 10, settings, runtime },
   'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample', original_title: 'Sample', original_description: 'Original description', custom_name: '', custom_note: '' }] },
@@ -220,6 +220,19 @@ for (const [button, icon] of [[rowPlay, 'play'], [rowSample, 'waveform'], [penci
   assert.equal(button.children.name, icon)
 }
 assert.equal(previewButton().children.children[0].name, 'play')
+const assertCenteredPreview = () => {
+  const play = previewButton()
+  const mode = select('streamToggle')
+  assert.equal(play.style.height, mode.style.height)
+  assert.equal(play.style.boxSizing, 'border-box')
+  assert.equal(play.style.display, 'inline-flex')
+  assert.equal(play.style.alignItems, 'center')
+  assert.equal(play.style.justifyContent, 'center')
+  assert.equal(play.style.paddingBlock, 0)
+  assert.equal(play.children.style.display, 'flex')
+  assert.equal(play.children.style.alignItems, 'center')
+}
+assertCenteredPreview()
 rowPlay.onClick({stopPropagation() {}})
 assert.equal(preview[0], 'sample')
 assert.equal(preview[3], 'row')
@@ -232,6 +245,7 @@ assert.equal(select('stopPreview').children.name, 'stop')
 assert(!select('stopPreview').disabled)
 assert(select('previewSample').disabled)
 assert.equal(previewButton().label, 'stopPreview')
+assertCenteredPreview()
 select('stopPreview').onClick({stopPropagation() {}})
 assert(stoppedPlayback)
 stoppedPlayback = false
@@ -262,7 +276,7 @@ data['llamacpp-tts-status'].api = 8
 status.runtime = {...runtime, revision: '0.3.7'}
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.10 · Backend 0.3.7 · PID 1234'))
+assert(label('UI 0.3.11 · Backend 0.3.7 · PID 1234'))
 assert(!previewButton().disabled)
 select('advancedHeading').onClick()
 render()
@@ -272,7 +286,7 @@ assert(!label('applyButton').disabled)
 delete status.runtime
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.10 · Backend —'))
+assert(label('UI 0.3.11 · Backend —'))
 assert(!label('applyButton').disabled)
 status.runtime = runtime
 render()

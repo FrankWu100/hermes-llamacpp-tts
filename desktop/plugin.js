@@ -32,7 +32,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const ID = 'llamacpp-tts'
-const FRONTEND_REVISION = '0.3.10'
+const FRONTEND_REVISION = '0.3.11'
 const statusPath = '/status?frontend_revision=' + encodeURIComponent(FRONTEND_REVISION)
 
 /** Set in register(); components below close over it. */
@@ -60,6 +60,10 @@ const BACKEND_API_MIN = 6
 const VOICE_EDIT_API_MIN = 7
 const VOICE_LIBRARY_API_MIN = 9
 const ADD_SAMPLE_API_MIN = 10
+
+// The preview selector and Play/Stop control share a fixed border-box height.
+// An inline-flex child inside a normal button otherwise creates a baseline gap.
+const PREVIEW_CONTROL_STYLE = { height: 28, minHeight: 28, boxSizing: 'border-box', paddingBlock: 0, lineHeight: '16px' }
 
 const FISH_VOICE_LIBRARY = 'https://fish.audio/app/voice-library/'
 const FISH_TERMS = 'https://fish.audio/terms/'
@@ -425,7 +429,7 @@ function SectionTitle({ children }) {
   })
 }
 
-function Button({ onClick, children, disabled, title, kind, label }) {
+function Button({ onClick, children, disabled, title, kind, label, style }) {
   return jsx('button', {
     type: 'button',
     title: title || null,
@@ -438,7 +442,7 @@ function Button({ onClick, children, disabled, title, kind, label }) {
       'disabled:cursor-not-allowed disabled:opacity-50',
       kind === 'accent' && 'border-(--ui-accent) text-(--ui-accent)'
     ),
-    style: kind === 'danger' ? { color: 'var(--ui-danger, #b94040)' } : undefined,
+    style: kind === 'danger' ? { ...style, color: 'var(--ui-danger, #b94040)' } : style,
     children
   })
 }
@@ -1086,6 +1090,7 @@ function VoiceDialog({ onClose }) {
                 title: !fish ? t('basicHint') : backendStale ? t('streamStaleTip') : t('streamTip'),
                 disabled: !fish || backendStale || !ready,
                 'aria-label': t('streamToggle'),
+                style: PREVIEW_CONTROL_STYLE,
                 onChange: (e) => setStreamOn(e.target.value === 'stream'),
                 className: 'rounded-md border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-1 text-xs outline-none focus:border-(--ui-accent) disabled:cursor-not-allowed disabled:opacity-50',
                 children: [
@@ -1095,13 +1100,14 @@ function VoiceDialog({ onClose }) {
               }),
               jsx(Button, {
                 kind: 'accent',
+                style: { ...PREVIEW_CONTROL_STYLE, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
                 label: playTarget ? t('stopPreview') : t('previewButton'),
                 title: playTarget ? t('stopPreview') : t('previewButton'),
                 disabled: !playTarget && (!ready || nodeDirty || applyAllM.isPending),
                 onClick: () => playTarget ? stopPreview()
                   : previewVoice(fish ? pendingVoice ?? null : null, previewText, fish && streamOn && !backendStale),
                 children: jsxs('span', {
-                  className: 'inline-flex items-center gap-1 whitespace-nowrap',
+                  style: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, whiteSpace: 'nowrap', lineHeight: '16px' },
                   children: [
                     jsx(VoiceIcon, { name: playTarget ? 'stop' : 'play' }),
                     jsx('span', { children: playTarget
