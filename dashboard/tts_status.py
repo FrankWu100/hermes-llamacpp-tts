@@ -11,7 +11,7 @@ import os
 import re
 from typing import Optional
 
-API_VERSION = 8
+API_VERSION = 9
 
 
 def setup(router, C) -> None:

@@ -20,7 +20,7 @@ except ImportError:  # pragma: no cover
     TTSProvider = object  # type: ignore[assignment,misc]
 
 logger = logging.getLogger("llamacpp_tts")
-PROVIDER_REVISION = "0.3.8"
+PROVIDER_REVISION = "0.3.9"
 
 
 class StreamNotSupported(RuntimeError):
@@ -43,6 +43,34 @@ def _home():
 
 def _state_file():
     return os.path.join(_home(), "plugin-data", "llamacpp-tts", "selected-voice.json")
+
+
+def _library_file():
+    return Path(_state_file()).with_name("voice-library.json")
+
+
+def _library_state(*, strict=False) -> dict:
+    """Profile-local UI/library preferences; keep selection state backward compatible."""
+    try:
+        data = json.loads(_library_file().read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid voice library")
+        for key in ("favorites", "removed"):
+            items = data.get(key, [])
+            if not isinstance(items, list) or any(
+                not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", item)
+                for item in items
+            ):
+                raise ValueError("Invalid voice library")
+        return {"favorites": list(dict.fromkeys(data.get("favorites", []))),
+                "removed": list(dict.fromkeys(data.get("removed", [])))}
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        if strict:
+            raise
+        logger.warning("Could not read voice library preferences")
+    return {"favorites": [], "removed": []}
 
 
 def _voice_roots(cfg):
@@ -68,7 +96,10 @@ def _model_profile(model, cfg):
     return "basic"
 
 
-def _catalog(cfg, voice_id=None) -> list[dict]:
+def _catalog(cfg, voice_id=None, *, include_removed=False) -> list[dict]:
+    library = _library_state()
+    removed = set(library["removed"]) if not include_removed else set()
+    favorites = set(library["favorites"])
     voices: dict[str, dict] = {}
     for root in _voice_roots(cfg):
         if not os.path.isdir(root):
@@ -78,7 +109,7 @@ def _catalog(cfg, voice_id=None) -> list[dict]:
         except OSError:
             continue
         for entry in entries:
-            if entry in voices or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", entry) or entry.lower() == "none":
+            if entry in voices or entry in removed or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", entry) or entry.lower() == "none":
                 continue
             d = os.path.join(root, entry)
             ref = next((os.path.join(d, n) for n in ("reference.mp3", "reference.wav")
@@ -105,7 +136,7 @@ def _catalog(cfg, voice_id=None) -> list[dict]:
             transcript = os.path.join(d, "reference.txt")
             has_transcript = os.path.isfile(transcript)
             voices[entry] = {
-                "id": entry, "title": custom_name or title, "description": custom_note or description,
+                "id": entry, "favorite": entry in favorites, "title": custom_name or title, "description": custom_note or description,
                 "original_title": title, "original_description": description,
                 "custom_name": custom_name, "custom_note": custom_note,
                 "tags": tags, "languages": languages,
@@ -260,7 +291,7 @@ def _resolve_reference(cfg: dict, voice_kwarg: Optional[str]) -> tuple[Optional[
             selected = json.load(fh)["voice_id"]
     except FileNotFoundError:
         return None, None, "default"
-    if not selected:
+    if not selected or selected in _library_state()["removed"]:
         return None, None, "default"
     return _load_voice(cfg, selected)
 

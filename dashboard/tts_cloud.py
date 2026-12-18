@@ -118,6 +118,10 @@ def setup(router, C) -> None:
         vdir = os.path.join(root, vid)
         title = voice.get("title") or vid
         if os.path.isdir(vdir):
+            try:
+                C._restore_voice(vid)
+            except (OSError, ValueError):
+                return {"ok": False, "kind": "write", "message": "Could not restore voice. Check the existing files."}
             return {"ok": True, "already_exists": True, "root": root,
                     "message": "already downloaded — existing files kept",
                     "voice": {"id": vid, "title": title}}
@@ -150,6 +154,7 @@ def setup(router, C) -> None:
             with open(ref_txt, "w", encoding="utf-8") as fh:
                 fh.write(str(sample["text"]).strip())
             _cloud_write_metadata(vdir, vid, voice)
+            C._restore_voice(vid)
             if select:
                 C._write_state({"voice_id": vid})
         except Exception:

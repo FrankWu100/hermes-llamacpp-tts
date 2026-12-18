@@ -1,6 +1,6 @@
 """Voice catalog, voice ID selection, and local clone routes.
 
-Routes: GET /voices, POST /selected, POST /voice_metadata, POST /clone.
+Routes: GET /voices, POST /selected, POST /voice_metadata, POST /voice_favorite, POST /voice_remove, POST /clone.
 """
 
 from __future__ import annotations
@@ -40,8 +40,13 @@ def setup(router, C) -> None:
         voices = C._scan_voices()
         selected = C._current_selection()
         current_id = selected.get("id") if selected.get("mode") == "voice" else None
+        try:
+            owners = C._voice_file_owners()
+        except (OSError, ValueError, RuntimeError):
+            owners = None  # Each row will fail closed if ownership cannot be resolved.
         for v in voices:
             v["current"] = v["id"] == current_id
+            v["can_delete_files"] = owners is not None and C._deletable_voice_files(v, owners) is not None
         return {"ok": True, "voices": voices, "selected": selected,
                 "count": len(voices), "roots": C._voice_roots()}
 
@@ -96,6 +101,14 @@ def setup(router, C) -> None:
     @router.post("/voice_metadata")
     def post_voice_metadata(payload: dict) -> dict:
         return C._edit_voice(payload)
+
+    @router.post("/voice_favorite")
+    def post_voice_favorite(payload: dict) -> dict:
+        return C._favorite_voice(payload)
+
+    @router.post("/voice_remove")
+    def post_voice_remove(payload: dict) -> dict:
+        return C._remove_voice(payload)
 
     @router.post("/clone")
     def post_clone(payload: dict) -> dict:

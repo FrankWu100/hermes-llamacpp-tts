@@ -3,6 +3,7 @@ import importlib.util
 import sys
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -139,6 +140,145 @@ class Profiles(unittest.TestCase):
             self.assertEqual(body["response_format"], "pcm" if stream else "wav")
         self.routes["/selected"]({"id": "none"})
         self.assertNotIn("speaker_ref_text", impl._speech_body(self.cfg, "drama3", None)[0])
+
+    def _make_voice(self, vid, root=None):
+        if root is None:
+            root = self.home / "voices" / "llamacpp-tts"
+        folder = root / vid
+        folder.mkdir(parents=True)
+        (folder / "voice.json").write_text(json.dumps({"title": vid}), encoding="utf-8")
+        (folder / "reference.wav").write_bytes(wav())
+        (folder / "reference.txt").write_text("hello", encoding="utf-8")
+        return folder
+
+    def test_favorite_is_persistent_profile_local_and_independent_of_selection(self):
+        self._make_voice("a")
+        self._make_voice("b")
+        self.assertTrue(self.routes["/selected"]({"id": "a"})["ok"])
+        favorite = self.routes["/voice_favorite"]
+        self.assertTrue(favorite({"id": "b", "favorite": True})["ok"])
+        rows = {v["id"]: v for v in self.routes["/voices"]()["voices"]}
+        self.assertTrue(rows["b"]["favorite"])
+        self.assertFalse(rows["a"]["favorite"])
+        self.assertTrue(rows["a"]["current"])
+        self.assertEqual(json.loads(Path(impl._state_file()).read_text()), {"voice_id": "a"})
+        self.assertEqual(impl._library_state(), {"favorites": ["b"], "removed": []})
+        with patch.object(impl, "_home", return_value=self.home / "another-profile"):
+            self.assertEqual(impl._library_state(), {"favorites": [], "removed": []})
+        self.assertTrue(favorite({"id": "b", "favorite": False})["ok"])
+        self.assertFalse(self.routes["/voices"]()["voices"][1]["favorite"])
+        for payload in ({"id": "none", "favorite": True}, {"id": "b", "favorite": "true"},
+                        {"id": "../b", "favorite": True}, {"id": "missing", "favorite": True}):
+            self.assertFalse(favorite(payload)["ok"])
+
+    def test_remove_settings_only_preserves_files_and_can_restore(self):
+        folder = self._make_voice("sample")
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        self.cfg["model"] = "drama3"
+        self.routes["/selected"]({"id": "sample"})
+        self.routes["/voice_favorite"]({"id": "sample", "favorite": True})
+        result = self.routes["/voice_remove"]({"id": "sample", "delete_files": False})
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["files_deleted"])
+        self.assertEqual(self.routes["/voices"]()["voices"], [])
+        self.assertEqual(self.routes["/voices"]()["selected"], {"mode": "none"})
+        self.assertEqual(json.loads(Path(impl._state_file()).read_text()), {"voice_id": None})
+        self.assertEqual(impl._library_state(), {"favorites": [], "removed": ["sample"]})
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+        self.assertFalse(self.provider.list_voices())
+        self.assertFalse(self.routes["/selected"]({"id": "sample"})["ok"])
+        self.assertNotIn("speaker_ref_b64", impl._speech_body(self.cfg, "drama3", None)[0])
+        # A stale older process writing a removed ID cannot activate that voice.
+        common._write_state({"voice_id": "sample"})
+        self.assertEqual(common._current_selection(), {"mode": "none"})
+        self.assertNotIn("speaker_ref_b64", impl._speech_body(self.cfg, "drama3", None)[0])
+        common._write_state({"voice_id": None})
+        common._restore_voice("sample")
+        self.assertEqual(self.routes["/voices"]()["voices"][0]["id"], "sample")
+        self.assertFalse(self.routes["/voices"]()["voices"][0]["favorite"])
+
+    def test_remove_files_only_dedicated_managed_voice(self):
+        folder = self._make_voice("sample")
+        other = self._make_voice("other")
+        self.routes["/selected"]({"id": "other"})
+        self.assertTrue(next(v for v in self.routes["/voices"]()["voices"] if v["id"] == "sample")["can_delete_files"])
+        result = self.routes["/voice_remove"]({"id": "sample", "delete_files": True})
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["files_deleted"])
+        self.assertFalse(folder.exists())
+        self.assertTrue((other / "reference.wav").exists())
+        self.assertEqual(common._current_selection()["id"], "other")
+        for payload in ({"id": "none", "delete_files": True}, {"id": "../other", "delete_files": True},
+                        {"id": "other", "delete_files": 1}, {"id": "other"}):
+            self.assertFalse(self.routes["/voice_remove"](payload)["ok"])
+        self.assertTrue(other.is_dir())
+
+    def test_remove_protects_external_extra_linked_and_config_reference_files(self):
+        managed = self._make_voice("managed")
+        external_root = self.home / "external"
+        external = self._make_voice("external", external_root)
+        self.cfg["voice_roots"] = [str(managed.parent), str(external_root)]
+        def rows():
+            return {v["id"]: v for v in self.routes["/voices"]()["voices"]}
+        remove = self.routes["/voice_remove"]
+        self.assertFalse(rows()["external"]["can_delete_files"])
+        self.assertFalse(remove({"id": "external", "delete_files": True})["ok"])
+        self.assertTrue((external / "reference.wav").exists())
+        extra = managed / "personal-notes.txt"
+        extra.write_text("keep")
+        self.assertFalse(rows()["managed"]["can_delete_files"])
+        self.assertFalse(remove({"id": "managed", "delete_files": True})["ok"])
+        self.assertEqual(extra.read_text(), "keep")
+        extra.unlink()
+        self.cfg["speaker_ref_audio"] = str(managed / "reference.wav")
+        self.assertFalse(rows()["managed"]["can_delete_files"])
+        self.assertFalse(remove({"id": "managed", "delete_files": True})["ok"])
+        del self.cfg["speaker_ref_audio"]
+        shared = self.home / "shared.wav"
+        os.link(managed / "reference.wav", shared)
+        self.assertFalse(rows()["managed"]["can_delete_files"])
+        self.assertFalse(remove({"id": "managed", "delete_files": True})["ok"])
+        self.assertEqual(shared.read_bytes(), wav())
+        shared.unlink()
+        self.assertTrue(rows()["managed"]["can_delete_files"])
+        self.assertTrue(remove({"id": "external", "delete_files": False})["ok"])
+        self.assertTrue((external / "reference.wav").exists())
+
+    def test_remove_protects_symlinked_voice_folder(self):
+        external = self._make_voice("sample", self.home / "external")
+        root = self.home / "voices" / "llamacpp-tts"
+        root.mkdir(parents=True)
+        try:
+            (root / "sample").symlink_to(external, target_is_directory=True)
+        except OSError:
+            self.skipTest("Directory symlinks unavailable")
+        self.assertFalse(self.routes["/voices"]()["voices"][0]["can_delete_files"])
+        self.assertFalse(self.routes["/voice_remove"]({"id": "sample", "delete_files": True})["ok"])
+        self.assertTrue((external / "reference.wav").exists())
+
+    def test_remove_protects_files_shared_by_another_voice(self):
+        managed = self._make_voice("managed")
+        other = self._make_voice("other")
+        (other / "reference.wav").unlink()
+        try:
+            (other / "reference.wav").symlink_to(managed / "reference.wav")
+        except OSError:
+            self.skipTest("File symlinks unavailable")
+        rows = {v["id"]: v for v in self.routes["/voices"]()["voices"]}
+        self.assertFalse(rows["managed"]["can_delete_files"])
+        self.assertFalse(self.routes["/voice_remove"]({"id": "managed", "delete_files": True})["ok"])
+        self.assertTrue((managed / "reference.wav").exists())
+        # Removing the other voice from the profile does not authorize deleting shared files.
+        self.assertTrue(self.routes["/voice_remove"]({"id": "other", "delete_files": False})["ok"])
+        self.assertFalse(self.routes["/voice_remove"]({"id": "managed", "delete_files": True})["ok"])
+
+    def test_failed_library_write_preserves_voice_files(self):
+        folder = self._make_voice("sample")
+        with patch.object(common, "_write_library", side_effect=OSError("disk")):
+            result = self.routes["/voice_remove"]({"id": "sample", "delete_files": True})
+        self.assertFalse(result["ok"])
+        self.assertTrue((folder / "reference.wav").exists())
+        self.assertEqual(len(self.routes["/voices"]()["voices"]), 1)
 
     def test_node_cache_and_disconnect(self):
         base = "http://localhost:9932"

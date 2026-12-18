@@ -43,6 +43,9 @@ class Common:
     def _clone_root(self):
         return self.root
 
+    def _restore_voice(self, vid):
+        pass
+
 
 class PublicCloudImportTests(unittest.TestCase):
     def setUp(self):

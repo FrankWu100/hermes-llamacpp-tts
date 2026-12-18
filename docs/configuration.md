@@ -75,9 +75,16 @@ tts:
 
 ## Voice Management
 
-The default directory is `<HERMES_HOME>/voices/llamacpp-tts/<voice_id>/`. Each voice contains one `reference.mp3` or `reference.wav`, a UTF-8 `reference.txt` transcript and `voice.json` metadata (title, description, tags, languages and source; optional `custom_name` and `custom_note` override the displayed title and description). Selection is stored by ID in `<HERMES_HOME>/plugin-data/llamacpp-tts/selected-voice.json`. This release uses a fresh namespace and library. Recreate voices in the new format. Existing folders are left untouched.
+The default directory is `<HERMES_HOME>/voices/llamacpp-tts/<voice_id>/`. Each voice contains one `reference.mp3` or `reference.wav`, a UTF-8 `reference.txt` transcript and `voice.json` metadata (title, description, tags, languages and source; optional `custom_name` and `custom_note` override the displayed title and description). Selection is stored by ID in `<HERMES_HOME>/plugin-data/llamacpp-tts/selected-voice.json`. Existing voice folders and selection files in this format are reused unchanged when updating.
 
 Select a voice (◐) and click **Play** below the list to preview it with your text. **Apply** saves it as the active voice (●). Click the pending row again to cancel the selection. The row Play and waveform buttons synthesize that voice or play its original clip.
+
+Use the star next to a voice to favorite it. Favorites appear above other reference voices without changing the active selection; Default voice stays at the top. The gear opens voice settings. **Remove** opens a separate confirmation with two choices:
+
+- **Remove voice only** (default): remove the voice from the current profile's list, keeping its local reference audio, transcript and metadata.
+- **Remove voice and local files**: delete the dedicated voice folder's standard files. This option is available only in the profile's default plugin-managed storage; external roots, linked/shared files, explicitly configured reference files and folders containing unexpected files are protected. If active, the removed voice falls back to Default voice.
+
+Favorites and removed voice IDs are stored separately in `<HERMES_HOME>/plugin-data/llamacpp-tts/voice-library.json`. Re-importing an existing removed Fish voice restores it without overwriting its files. For a removed local clone, restore it manually by removing its ID from the `removed` array in this file while Hermes is stopped.
 
 Use **Add voice** to create a reference voice from your own audio and matching transcript.
 
@@ -88,7 +95,7 @@ To import a public reference sample from Fish Audio, if you have the necessary p
 3. Confirm your rights and permissions, then select **Import voice**.
 4. Select the imported voice in the voice list and click **Apply**.
 
-The plugin fetches public metadata and downloads the existing preview sample from the returned media URL. Public lookup and import currently work without a Fish Audio API key; access may change. Existing local voice directories are never overwritten.
+The plugin fetches public metadata and downloads the existing preview sample from the returned media URL. Public lookup and import currently work without a Fish Audio API key; access may change. Existing local voice directories are never overwritten; re-importing a voice removed from the list restores its existing files.
 
 Imported voices record their source, the import time, and the user's rights acknowledgement in `voice.json`. The off-platform license is recorded as unknown; acknowledgement is not independent verification of permission.
 

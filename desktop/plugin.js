@@ -29,10 +29,10 @@ import {
   useValue
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const ID = 'llamacpp-tts'
-const FRONTEND_REVISION = '0.3.8'
+const FRONTEND_REVISION = '0.3.9'
 const statusPath = '/status?frontend_revision=' + encodeURIComponent(FRONTEND_REVISION)
 
 /** Set in register(); components below close over it. */
@@ -57,6 +57,7 @@ const RPC_TIMEOUT_MS = 35000
  *  Modern Hermes owns API remounts; older hosts may retain mounted code. */
 const BACKEND_API_MIN = 6
 const VOICE_EDIT_API_MIN = 7
+const VOICE_LIBRARY_API_MIN = 9
 
 const FISH_VOICE_LIBRARY = 'https://fish.audio/app/voice-library/'
 const FISH_TERMS = 'https://fish.audio/terms/'
@@ -336,7 +337,7 @@ function VoiceIcon({ name }) {
     play: 'M8 5v14l11-7z',
     stop: 'M6 6h12v12H6z',
     waveform: 'M3 10v4M7 6v12M12 3v18M17 6v12M21 10v4',
-    pencil: 'M13.5 6.5l4 4M4 20l4.5-1 11.1-11.1a2.8 2.8 0 0 0-4-4L4.5 15.5 4 20z'
+    settings: 'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.55V21a2 2 0 0 1-4 0v-.08A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.63 15 1.7 1.7 0 0 0 3.08 14H3a2 2 0 0 1 0-4h.08A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.63 1.7 1.7 0 0 0 10 3.08V3a2 2 0 0 1 4 0v.08A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 0 1 0 4h-.08A1.7 1.7 0 0 0 19.4 15z'
   }
   return jsx('svg', {
     width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none',
@@ -360,6 +361,31 @@ function VoiceAction({ icon, label, title, disabled, accent, onClick }) {
   })
 }
 
+function reducedMotion() {
+  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+}
+
+function FavoriteAction({ favorite, label, disabled, onClick }) {
+  return jsx('button', {
+    type: 'button', title: label, 'aria-label': label, 'aria-pressed': favorite === true,
+    disabled: Boolean(disabled),
+    className: 'inline-flex shrink-0 items-center justify-center rounded-md hover:bg-(--chrome-action-hover) disabled:opacity-50',
+    style: { width: 20, height: 24, padding: 0, color: favorite ? '#D9A441' : 'var(--ui-text-quaternary)' },
+    onClick: (e) => {
+      e.stopPropagation()
+      if (disabled) return
+      if (!reducedMotion()) e.currentTarget?.animate?.(
+        [{ transform: 'scale(1)' }, { transform: 'scale(1.22)' }, { transform: 'scale(1)' }],
+        { duration: 200, easing: 'ease-out' })
+      onClick()
+    },
+    children: jsx('svg', { width: 16, height: 16, viewBox: '0 0 24 24',
+      fill: favorite ? 'currentColor' : 'none', stroke: 'currentColor',
+      strokeWidth: 1.65, strokeLinejoin: 'round', 'aria-hidden': true,
+      children: jsx('path', { d: 'M12 2.5l2.9 5.9 6.5 1-4.7 4.6 1.1 6.5-5.8-3.1-5.8 3.1 1.1-6.5-4.7-4.6 6.5-1z' }) })
+  })
+}
+
 function SectionTitle({ children }) {
   return jsx('div', {
     className: 'text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)',
@@ -380,6 +406,7 @@ function Button({ onClick, children, disabled, title, kind, label }) {
       'disabled:cursor-not-allowed disabled:opacity-50',
       kind === 'accent' && 'border-(--ui-accent) text-(--ui-accent)'
     ),
+    style: kind === 'danger' ? { color: 'var(--ui-danger, #b94040)' } : undefined,
     children
   })
 }
@@ -518,6 +545,28 @@ function VoiceDialog({ onClose }) {
     enabled: fish, refetchInterval: 15000, refetchOnMount: "always"
   })
   const voices = voicesQ.data?.ok ? voicesQ.data : { voices: [], selected: {} }
+  const sortedVoices = [...voices.voices].sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite))
+  const voiceOrder = JSON.stringify(sortedVoices.map(v => v.id))
+  const voiceListRef = useRef(null)
+  const previousVoicePositions = useRef(null)
+  function captureVoicePositions() {
+    if (reducedMotion() || !voiceListRef.current) return
+    previousVoicePositions.current = new Map(Array.from(
+      voiceListRef.current.querySelectorAll('[data-voice-id]'),
+      el => [el.dataset.voiceId, el.getBoundingClientRect().top]))
+  }
+  useLayoutEffect(() => {
+    const previous = previousVoicePositions.current
+    previousVoicePositions.current = null
+    if (!previous || !voiceListRef.current || reducedMotion()) return
+    for (const el of voiceListRef.current.querySelectorAll('[data-voice-id]')) {
+      if (!previous.has(el.dataset.voiceId)) continue
+      const delta = previous.get(el.dataset.voiceId) - el.getBoundingClientRect().top
+      if (Math.abs(delta) > 1) el.animate?.(
+        [{ transform: 'translateY(' + delta + 'px)' }, { transform: 'translateY(0)' }],
+        { duration: 230, easing: 'cubic-bezier(.2,.8,.2,1)' })
+    }
+  }, [voiceOrder])
 
   // Staged voice selection: clicking a row only marks it pending (◐); the
   // footer Apply commits it together with the connection + parameter drafts
@@ -569,6 +618,51 @@ function VoiceDialog({ onClose }) {
       }
     },
     onError: (err) => host.notify({ kind: 'error', message: String(err?.message || err) })
+  })
+
+  const [removeMode, setRemoveMode] = useState(null)
+  const favoriteM = useMutation({
+    mutationFn: p => CTX.rest('/voice_favorite', { method: 'POST', body: p }),
+    onSuccess: (res) => {
+      if (res?.ok) {
+        const next = voices.voices.map(v => v.id === res.id ? { ...v, favorite: res.favorite } : v)
+          .sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite))
+        if (JSON.stringify(next.map(v => v.id)) === voiceOrder) previousVoicePositions.current = null
+        queryClient.setQueryData?.(['llamacpp-tts-voices'], old => old?.ok ? {
+          ...old, voices: old.voices.map(v => v.id === res.id ? { ...v, favorite: res.favorite } : v)
+        } : old)
+        queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
+      } else {
+        previousVoicePositions.current = null
+        host.notify({ kind: 'error', message: res?.message || t('backendError') })
+      }
+    },
+    onError: err => {
+      previousVoicePositions.current = null
+      host.notify({ kind: 'error', message: String(err?.message || err) })
+    }
+  })
+  const removeM = useMutation({
+    mutationFn: p => CTX.rest('/voice_remove', { method: 'POST', body: p }),
+    onSuccess: (res, request) => {
+      if (res?.ok || res?.removed) {
+        const id = request.id
+        queryClient.setQueryData?.(['llamacpp-tts-voices'], old => old?.ok ? {
+          ...old, voices: old.voices.filter(v => v.id !== id),
+          count: old.voices.filter(v => v.id !== id).length,
+          selected: old.selected?.id === id ? { mode: 'none' } : old.selected
+        } : old)
+        queryClient.setQueryData?.(['llamacpp-tts-status'], old => old?.selected?.id === id
+          ? { ...old, selected: { mode: 'none' } } : old)
+        if (pendingVoice === id) setPendingVoice(undefined)
+        setRemoveMode(null)
+        setVoiceEdit(null)
+        refreshTtsQueries()
+      }
+      host.notify({ kind: res?.ok ? 'info' : 'error', message: res?.ok
+        ? t('voiceRemoved') : res?.message || t('backendError') })
+    },
+    onError: err => host.notify({ kind: 'error', message: String(err?.message || err) })
   })
 
   const cloneFileRef = useRef(null)
@@ -701,6 +795,7 @@ function VoiceDialog({ onClose }) {
     + (Number.isInteger(status?.runtime?.pid) ? ` · PID ${status.runtime.pid}` : '')
   const cloudBackendStale = backendStale
   const voiceEditStale = backendApi < VOICE_EDIT_API_MIN
+  const voiceLibraryStale = backendApi < VOICE_LIBRARY_API_MIN
   const editRow = voiceEdit && voices.voices.find(v => v.id === voiceEdit.id)
   const editPatch = editRow ? Object.fromEntries(['custom_name', 'custom_note'].filter(k => voiceEdit[k].trim() !== voiceEdit.initial[k]).map(k => [k, voiceEdit[k].trim()])) : {}
   const selected = (active && settings.profile === 'fish' ? status.selected : voices.selected) || {}
@@ -717,7 +812,7 @@ function VoiceDialog({ onClose }) {
 
   return jsx(Dialog, {
     open: true,
-    onOpenChange: (open) => { if (!open) onClose() },
+    onOpenChange: (open) => { if (!open && !editRow) onClose() },
     children: jsxs(DialogContent, { style: { maxWidth: 560 }, children: [
       jsx(DialogHeader, { children: jsxs(DialogTitle, { children: [
         jsx('span', { children: t('dialogTitle') }),
@@ -792,7 +887,7 @@ function VoiceDialog({ onClose }) {
           fish && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
             jsx(SectionTitle, { children: t('voicesHeading') }),
             !voicesQ.data?.ok && jsx('div', { children: t(voicesQ.isPending ? 'loading' : 'backendError') }),
-            jsxs('div', { className: 'llamacpp-tts-scroll rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '11rem', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
+            jsxs('div', { ref: voiceListRef, className: 'llamacpp-tts-scroll rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '11rem', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
               jsxs('div', {
                 className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                   (selected.mode === 'none' || pendingVoice === 'none') ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
@@ -800,16 +895,28 @@ function VoiceDialog({ onClose }) {
                 onClick: () => setPendingVoice(pendingVoice === 'none' ? undefined : 'none'),
                 children: [
                   jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.mode === 'none' ? '●' : (pendingVoice === 'none' ? '◐' : '○') }),
+                  !voiceLibraryStale && jsx('span', { 'aria-hidden': true, style: { width: 20, flexShrink: 0 } }),
                   jsx('span', { className: 'min-w-0 flex-1 truncate', children: t('defaultVoice') })
                 ]
               }),
-              ...(voices.voices || []).map((v) => jsxs('div', {
+              ...sortedVoices.map((v, index) => jsxs('div', {
+                'data-voice-id': v.id,
+                style: !v.favorite && sortedVoices[index - 1]?.favorite
+                  ? { borderTop: '1px solid var(--ui-stroke-secondary)' } : undefined,
                 className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                   (selected.id === v.id || pendingVoice === v.id) ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
                   pendingVoice === v.id && 'ring-1 ring-(--ui-accent) ring-inset'),
                 onClick: () => setPendingVoice(pendingVoice === v.id ? undefined : v.id),
                 children: [
                   jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.id === v.id ? '●' : (pendingVoice === v.id ? '◐' : '○') }),
+                  !voiceLibraryStale && FavoriteAction({
+                    favorite: !!v.favorite, label: t(v.favorite ? 'unfavoriteVoice' : 'favoriteVoice'),
+                    disabled: favoriteM.isPending || removeM.isPending || applyAllM.isPending,
+                    onClick: () => {
+                      captureVoicePositions()
+                      favoriteM.mutate({ id: v.id, favorite: !v.favorite })
+                    }
+                  }),
                   jsxs('div', { className: 'min-w-0 flex-1', children: [
                     jsx('div', { className: 'truncate font-medium', title: v.title, children: v.title || v.id }),
                     jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
@@ -836,11 +943,12 @@ function VoiceDialog({ onClose }) {
                         ? stopPreview() : playSample(v.id)
                     }),
                     VoiceAction({
-                      icon: 'pencil', label: t('voiceEdit'),
+                      icon: 'settings', label: t('voiceEdit'),
                       title: voiceEditStale ? t('backendStaleTip') : undefined,
                       disabled: voiceEditStale || voiceEditM.isPending || !!editRow,
                       onClick: () => {
                         const initial = { custom_name: v.custom_name || '', custom_note: v.custom_note || '' }
+                        setRemoveMode(null)
                         setVoiceEdit({ id: v.id, ...initial, initial })
                       }
                     })
@@ -850,39 +958,6 @@ function VoiceDialog({ onClose }) {
             ] }),
             voiceEditStale && !backendStale ? jsx('div', {
               className: 'text-xs text-(--ui-text-tertiary)', children: t('voiceEditReload')
-            }) : null,
-            editRow && !voiceEditStale ? jsxs('div', {
-              className: 'flex flex-col gap-2 rounded-md border border-(--ui-stroke-secondary) p-2',
-              children: [
-                jsx('div', { className: 'text-xs font-medium', children: t('voiceEdit') + ' · ' + editRow.title }),
-                jsxs('label', { className: 'flex flex-col gap-1 text-xs', children: [
-                  t('voiceCustomName'),
-                  jsx('input', {
-                    value: voiceEdit.custom_name, placeholder: editRow.original_title || editRow.title,
-                    maxLength: 80, disabled: voiceEditM.isPending,
-                    onChange: (e) => setVoiceEdit({ ...voiceEdit, custom_name: e.target.value }),
-                    className: 'min-w-0 rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
-                  })
-                ] }),
-                jsxs('label', { className: 'flex flex-col gap-1 text-xs', children: [
-                  t('voiceCustomNote'),
-                  jsx('textarea', {
-                    value: voiceEdit.custom_note, placeholder: editRow.original_description || '—',
-                    rows: 3, maxLength: 500, disabled: voiceEditM.isPending,
-                    onChange: (e) => setVoiceEdit({ ...voiceEdit, custom_note: e.target.value }),
-                    className: 'min-w-0 resize-y rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
-                  })
-                ] }),
-                jsx('div', { className: 'text-[0.625rem] text-(--ui-text-tertiary)', children: t('voiceEditHint') }),
-                jsxs('div', { className: 'flex justify-end gap-1.5', children: [
-                  jsx(Button, { disabled: voiceEditM.isPending, onClick: () => setVoiceEdit(null), children: t('voiceEditCancel') }),
-                  jsx(Button, {
-                    kind: 'accent', disabled: voiceEditM.isPending || !Object.keys(editPatch).length,
-                    onClick: () => voiceEditM.mutate({ id: voiceEdit.id, ...editPatch }),
-                    children: voiceEditM.isPending ? '…' : t('voiceEditSave')
-                  })
-                ] })
-              ]
             }) : null,
             jsx('div', {
               className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
@@ -1081,11 +1156,86 @@ function VoiceDialog({ onClose }) {
         ] })
       ] }),
 
+      // Editing and confirmation use the host's native modal, not the scrolling form.
+      editRow && !voiceEditStale ? jsx(Dialog, {
+        open: true,
+        onOpenChange: open => {
+          if (!open && removeMode === null && !voiceEditM.isPending && !removeM.isPending) setVoiceEdit(null)
+        },
+        children: jsxs(DialogContent, { style: { maxWidth: 400 }, children: [
+          jsx(DialogHeader, { children: jsx(DialogTitle, { children: t('voiceEdit') + ' · ' + editRow.title }) }),
+          jsxs('div', { className: 'flex flex-col gap-2 text-xs', children: [
+            jsxs('label', { className: 'flex flex-col gap-1 text-xs', children: [
+              t('voiceCustomName'),
+              jsx('input', {
+                value: voiceEdit.custom_name, placeholder: editRow.original_title || editRow.title,
+                maxLength: 80, disabled: voiceEditM.isPending,
+                onChange: (e) => setVoiceEdit({ ...voiceEdit, custom_name: e.target.value }),
+                className: 'min-w-0 rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
+              })
+            ] }),
+            jsxs('label', { className: 'flex flex-col gap-1 text-xs', children: [
+              t('voiceCustomNote'),
+              jsx('textarea', {
+                value: voiceEdit.custom_note, placeholder: editRow.original_description || '—',
+                rows: 3, maxLength: 500, disabled: voiceEditM.isPending,
+                onChange: (e) => setVoiceEdit({ ...voiceEdit, custom_note: e.target.value }),
+                className: 'min-w-0 resize-y rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
+              })
+            ] }),
+            jsx('div', { className: 'text-[0.625rem] text-(--ui-text-tertiary)', children: t('voiceEditHint') }),
+          ] }),
+          jsx(DialogFooter, { children: jsxs('div', { className: 'flex w-full items-center gap-1.5', children: [
+            !voiceLibraryStale && jsx(Button, {
+              kind: 'danger', disabled: voiceEditM.isPending || removeM.isPending || applyAllM.isPending || !!playTarget,
+              onClick: () => setRemoveMode('keep'), children: t('voiceRemove')
+            }),
+            jsx('div', { className: 'flex-1' }),
+            jsx(Button, { disabled: voiceEditM.isPending || removeM.isPending, onClick: () => setVoiceEdit(null), children: t('voiceEditCancel') }),
+            jsx(Button, {
+              kind: 'accent', disabled: voiceEditM.isPending || removeM.isPending || !Object.keys(editPatch).length,
+              onClick: () => voiceEditM.mutate({ id: voiceEdit.id, ...editPatch }),
+              children: voiceEditM.isPending ? '…' : t('voiceEditSave')
+            })
+          ] }) }),
+          removeMode !== null && !voiceLibraryStale ? jsx(Dialog, {
+            open: true,
+            onOpenChange: open => { if (!open && !removeM.isPending) setRemoveMode(null) },
+            children: jsxs(DialogContent, { style: { maxWidth: 380 }, children: [
+              jsx(DialogHeader, { children: jsx(DialogTitle, { children: t('voiceRemoveConfirm') }) }),
+              jsxs('div', { className: 'flex flex-col gap-2 text-xs', children: [
+                jsx('div', { className: 'truncate font-medium', title: editRow.title, children: editRow.title }),
+                ...['keep', 'files'].map(mode => jsxs('label', {
+                  className: 'flex items-start gap-2 rounded-md border border-(--ui-stroke-secondary) p-2',
+                  children: [
+                    jsx('input', { type: 'radio', name: 'llamacpp-tts-removal', value: mode,
+                      checked: removeMode === mode, disabled: removeM.isPending || (mode === 'files' && !editRow.can_delete_files),
+                      autoFocus: mode === 'keep', style: { accentColor: 'var(--ui-accent)' },
+                      onChange: () => setRemoveMode(mode) }),
+                    jsxs('div', { className: 'min-w-0 flex-1', children: [
+                      jsx('div', { className: 'font-medium', children: t(mode === 'keep' ? 'voiceRemoveOnly' : 'voiceRemoveFiles') }),
+                      jsx('div', { className: 'text-(--ui-text-tertiary)', children: t(mode === 'keep' ? 'voiceRemoveKeepHint'
+                        : editRow.can_delete_files ? 'voiceRemoveFilesHint' : 'voiceRemoveProtected') })
+                    ] })
+                  ]
+                }, mode))
+              ] }),
+              jsx(DialogFooter, { children: jsxs('div', { className: 'flex justify-end gap-1.5', children: [
+                jsx(Button, { disabled: removeM.isPending, onClick: () => setRemoveMode(null), children: t('voiceEditCancel') }),
+                jsx(Button, { kind: 'danger', disabled: removeM.isPending || (removeMode === 'files' && !editRow.can_delete_files),
+                  onClick: () => removeM.mutate({ id: editRow.id, delete_files: removeMode === 'files' }),
+                  children: removeM.isPending ? '…' : t(removeMode === 'files' ? 'voiceDeletePermanently' : 'voiceRemove') })
+              ] }) })
+            ] })
+          }) : null
+        ] })
+      }) : null,
+
       // One compact footer row: Apply (commits node+model+params+staged voice) · Close.
       jsx(DialogFooter, { children: jsxs('div', { className: 'flex items-center justify-end gap-1.5', children: [
         jsx(Button, {
           kind: 'accent',
-          disabled: !ready || applyAllM.isPending || !(settingsDirty || (fish && pendingVoice !== undefined)),
+          disabled: !!editRow || !ready || applyAllM.isPending || !(settingsDirty || (fish && pendingVoice !== undefined)),
           onClick: () => applyAllM.mutate({
             settings: {
               base_url: nd.base_url.trim(), model: chosen.id,
@@ -1096,7 +1246,7 @@ function VoiceDialog({ onClose }) {
           }),
           children: applyAllM.isPending ? '…' : t('applyButton')
         }),
-        jsx(Button, { onClick: onClose, children: t('close') })
+        jsx(Button, { disabled: !!editRow, onClick: onClose, children: t('close') })
       ] }) })
     ] })
   })
@@ -1182,7 +1332,18 @@ export default {
       preview: '試聽這個聲音',
       previewTest: '合成試聽 — 使用這個音色',
       previewSample: '播放原始參考音檔',
-      voiceEdit: '編輯音色',
+      voiceEdit: '音色設定',
+      favoriteVoice: '加入最愛',
+      unfavoriteVoice: '取消最愛',
+      voiceRemove: '移除',
+      voiceRemoveConfirm: '確定要移除音色？',
+      voiceRemoveOnly: '僅移除音色',
+      voiceRemoveKeepHint: '從清單移除，保留本機音檔與資料。',
+      voiceRemoveFiles: '移除音色及檔案',
+      voiceRemoveFilesHint: '永久刪除本機參考音檔與音色資料，無法復原。',
+      voiceRemoveProtected: '外部、共用或非標準音色資料夾不支援永久刪除。',
+      voiceDeletePermanently: '永久刪除',
+      voiceRemoved: '音色已移除',
       voiceCustomName: '自訂名稱',
       voiceCustomNote: '自訂備註',
       voiceEditHint: '留空即顯示原始名稱或描述。',
@@ -1279,7 +1440,18 @@ export default {
         preview: 'Preview this voice',
         previewTest: 'Synthesize a preview with this voice',
         previewSample: 'Play original reference audio',
-        voiceEdit: 'Edit voice',
+        voiceEdit: 'Voice settings',
+        favoriteVoice: 'Add to favorites',
+        unfavoriteVoice: 'Remove from favorites',
+        voiceRemove: 'Remove',
+        voiceRemoveConfirm: 'Remove voice?',
+        voiceRemoveOnly: 'Remove voice only',
+        voiceRemoveKeepHint: 'Remove from the list and keep local audio and metadata.',
+        voiceRemoveFiles: 'Remove voice and local files',
+        voiceRemoveFilesHint: 'Permanently delete the local reference audio and voice files. This cannot be undone.',
+        voiceRemoveProtected: 'Permanent deletion is unavailable for external, shared or nonstandard voice folders.',
+        voiceDeletePermanently: 'Delete permanently',
+        voiceRemoved: 'Voice removed',
         voiceCustomName: 'Custom name',
         voiceCustomNote: 'Custom note',
         voiceEditHint: 'Leave blank to use the original name or description.',

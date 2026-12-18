@@ -3,12 +3,12 @@ const fs = require('node:fs')
 const assert = require('node:assert/strict')
 const vm = require('node:vm')
 const source = fs.readFileSync(require.resolve('../desktop/plugin.js'), 'utf8')
-let index, items, applied, preview, eventHandler, sample, stoppedPlayback
+let index, items, applied, preview, eventHandler, sample, stoppedPlayback, activeMutation
 const atom = value => ({ get: () => value, set: v => { value = v } })
 const invalidations = []
 const drafts = []
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
-const runtime = {role: "dashboard", revision: "0.3.8", pid: 1234, loaded_at: 10, config_writer: "modern"}
+const runtime = {role: "dashboard", revision: "0.3.9", pid: 1234, loaded_at: 10, config_writer: "modern"}
 const data = {
   'llamacpp-tts-status': { ok: true, api: 8, settings, runtime },
   'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample', original_title: 'Sample', original_description: 'Original description', custom_name: '', custom_note: '' }] },
@@ -31,11 +31,11 @@ const {VoiceDialog: dialog, Chip, $playTarget, $phase, statusPath} = vm.runInNew
     if (!(id in drafts)) drafts[id] = value
     return [drafts[id], v => { drafts[id] = v }]
   },
-  useRef: () => ({}), useEffect: f => f(),
-  host: {onEvent: (name, handler) => { assert.equal(name, 'plugin.llamacpp-tts.settings.changed'); eventHandler = handler; return () => {} }},
-  queryClient: {invalidateQueries: ({queryKey}) => invalidations.push(queryKey[0])},
+  useRef: () => ({}), useEffect: f => f(), useLayoutEffect: f => f(),
+  host: {notify: () => {}, onEvent: (name, handler) => { assert.equal(name, 'plugin.llamacpp-tts.settings.changed'); eventHandler = handler; return () => {} }},
+  queryClient: {invalidateQueries: ({queryKey}) => invalidations.push(queryKey[0]), setQueryData: ([key], updater) => { data[key] = updater(data[key]) }},
   useQuery: q => ({data: data[q.queryKey[0]]}),
-  useMutation: () => ({ mutate: p => { applied = p } }),
+  useMutation: options => ({ mutate: p => { applied = p; activeMutation = options } }),
   Tip: 0, Dialog: 1, DialogContent: 2, DialogFooter: 3, DialogHeader: 4, DialogTitle: 5
 })
 function render() { items = []; index = 0; dialog({}) }
@@ -132,7 +132,7 @@ drafts.length = 0
 status.selected = {mode: 'voice', id: 'saved', title: 'Saved'}
 render()
 const choose = text => items.find(p => p.onClick && Array.isArray(p.children)
-  && JSON.stringify(p.children[1]).includes(text)).onClick()
+  && JSON.stringify(p.children.slice(1)).includes(text)).onClick()
 const play = () => previewButton().onClick()
 play()
 assert.deepEqual(preview, [null, '', true])
@@ -169,7 +169,7 @@ render()
 assert(chip().includes('defaultVoiceShort'))
 render()
 const defaultRow = items.find(p => p.onClick && Array.isArray(p.children)
-  && JSON.stringify(p.children[1]).includes('defaultVoice'))
+  && JSON.stringify(p.children.slice(1)).includes('defaultVoice'))
 assert.equal(defaultRow.children[0].children, '●')
 console.log('Native event refresh and default voice UI passed')
 
@@ -209,7 +209,7 @@ render()
 const rowPlay = select('previewTest')
 const rowSample = select('previewSample')
 pencil = select('voiceEdit')
-for (const [button, icon] of [[rowPlay, 'play'], [rowSample, 'waveform'], [pencil, 'pencil']]) {
+for (const [button, icon] of [[rowPlay, 'play'], [rowSample, 'waveform'], [pencil, 'settings']]) {
   assert.equal(button.style.width, 28)
   assert.equal(button.style.height, 28)
   assert.equal(button.children.name, icon)
@@ -253,11 +253,11 @@ console.log('Concise status bar tooltip passed')
 
 // Different or missing runtime marker must be visible even when the API
 // contract is compatible, but must not lock settings or supported features.
-status.api = 8
+data['llamacpp-tts-status'].api = 8
 status.runtime = {...runtime, revision: '0.3.7'}
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.8 · Backend 0.3.7 · PID 1234'))
+assert(label('UI 0.3.9 · Backend 0.3.7 · PID 1234'))
 assert(!previewButton().disabled)
 items.find(p => p.type === 'number').onChange({target: {value: '43'}})
 render()
@@ -265,10 +265,89 @@ assert(!label('applyButton').disabled)
 delete status.runtime
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.8 · Backend —'))
+assert(label('UI 0.3.9 · Backend —'))
 assert(!label('applyButton').disabled)
 status.runtime = runtime
 render()
 assert(!label('backendRevisionWarn'))
 assert(!label('applyButton').disabled)
 console.log('Loaded frontend/backend revision mismatch is advisory and clears on reload')
+
+// Favorites, nested confirmation, and current-reference removal.
+drafts.length = 0
+status.api = 9
+status.runtime = runtime
+status.selected = {mode: 'voice', id: 'sample', title: 'Sample'}
+data['llamacpp-tts-voices'] = {ok: true, selected: status.selected, voices: [
+  {id: 'a', title: 'A', favorite: false, can_delete_files: true},
+  {id: 'sample', title: 'Sample', favorite: false, can_delete_files: true},
+  {id: 'z', title: 'Z', favorite: true, can_delete_files: false}
+]}
+render()
+const voiceRows = () => items.filter(p => p['data-voice-id'])
+assert.equal(voiceRows().map(p => p['data-voice-id']).join(','), 'z,a,sample')
+assert(voiceRows()[1].style.borderTop)
+const sampleRow = voiceRows().find(p => p['data-voice-id'] === 'sample')
+let star = sampleRow.children.find(p => p && p['aria-label'] === 'favoriteVoice')
+let starStopped = false
+star.onClick({stopPropagation: () => { starStopped = true }})
+assert(starStopped)
+assert.equal(JSON.stringify(applied), JSON.stringify({id: 'sample', favorite: true}))
+activeMutation.onSuccess({ok: true, id: 'sample', favorite: true}, applied)
+render()
+assert.equal(voiceRows().map(p => p['data-voice-id']).join(','), 'sample,z,a')
+assert(label('applyButton').disabled)
+assert.equal(data['llamacpp-tts-status'].selected.id, 'sample')
+star = voiceRows()[0].children.find(p => p && p['aria-label'] === 'unfavoriteVoice')
+assert(star['aria-pressed'])
+star.onClick({stopPropagation() {}})
+activeMutation.onSuccess({ok: true, id: 'sample', favorite: false}, applied)
+render()
+assert.equal(voiceRows().map(p => p['data-voice-id']).join(','), 'z,a,sample')
+const gear = voiceRows()[2].children.at(-1).children.find(p => p['aria-label'] === 'voiceEdit')
+gear.onClick({stopPropagation() {}})
+render()
+assert(label('voiceRemove'))
+const editFooter = items.find(p => Array.isArray(p.children) && p.children.some(c => c?.children === 'voiceRemove')
+  && p.children.some(c => c?.children === 'voiceEditCancel') && p.children.some(c => c?.children === 'voiceEditSave'))
+assert(editFooter)
+label('voiceRemove').onClick()
+render()
+assert(label('voiceRemoveConfirm') && label('voiceRemoveOnly') && label('voiceRemoveFiles'))
+const radio = mode => items.find(p => p.type === 'radio' && p.value === mode)
+assert(radio('keep').checked && !radio('files').checked)
+radio('files').onChange()
+render()
+assert(radio('files').checked)
+assert(label('voiceDeletePermanently'))
+// Cancel confirmation preserves edit and next attempt defaults to keep.
+const confirmationCancel = items.filter(p => p.children === 'voiceEditCancel').at(-1)
+confirmationCancel.onClick()
+render()
+assert(!label('voiceRemoveConfirm') && label('voiceEditSave'))
+label('voiceRemove').onClick()
+render()
+assert(radio('keep').checked)
+items.filter(p => p.children === 'voiceRemove').at(-1).onClick()
+assert.equal(JSON.stringify(applied), JSON.stringify({id: 'sample', delete_files: false}))
+activeMutation.onSuccess({ok: true, removed: true, id: 'sample'}, applied)
+render()
+assert(!label('voiceRemoveConfirm') && !label('voiceEditSave'))
+assert.equal(voiceRows().map(p => p['data-voice-id']).join(','), 'z,a')
+assert.equal(data['llamacpp-tts-status'].selected.mode, 'none')
+// External/nonstandard voice cannot select permanent deletion.
+const protectedGear = voiceRows()[0].children.at(-1).children.find(p => p['aria-label'] === 'voiceEdit')
+protectedGear.onClick({stopPropagation() {}})
+render()
+label('voiceRemove').onClick()
+render()
+assert(radio('files').disabled && label('voiceRemoveProtected'))
+// Older backend continues to support edit, but exposes neither new action.
+drafts.length = 0
+data['llamacpp-tts-status'].api = 8
+render()
+assert(!select('favoriteVoice') && !select('unfavoriteVoice'))
+select('voiceEdit').onClick({stopPropagation() {}})
+render()
+assert(label('voiceEditSave') && !label('voiceRemove'))
+console.log('Favorites, independent selection, native confirmation, safe default, removal and API gating passed')

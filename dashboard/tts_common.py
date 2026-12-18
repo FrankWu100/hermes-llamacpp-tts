@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import sys
+import stat
 import tempfile
 import threading
 import time
@@ -28,7 +29,7 @@ from typing import Any, Optional
 
 PLUGIN_NAME = "llamacpp-tts"
 # Embedded in the actual loaded code (do not read the installed manifest).
-RUNTIME_REVISION = "0.3.8"
+RUNTIME_REVISION = "0.3.9"
 _LOADED_AT = time.time()
 _CONFIG_WRITER = "not_used"
 
@@ -52,7 +53,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 _IMPL = None
 _IMPL_LOCK = threading.Lock()
-_STATE_LOCK = threading.Lock()
+_STATE_LOCK = threading.RLock()
 
 
 def _impl():
@@ -196,7 +197,153 @@ def _edit_voice(payload: dict) -> dict:
     return {"ok": True, "voice": {k: saved[k] for k in _VOICE_METADATA_FIELDS}}
 
 
+def _write_library(state: dict) -> None:
+    path = _impl()._library_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_json(path, state)
+
+
+def _valid_voice_id(vid) -> bool:
+    return (isinstance(vid, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,80}", vid))
+            and vid.lower() != "none")
+
+
+def _favorite_voice(payload: dict) -> dict:
+    if (not isinstance(payload, dict) or set(payload) != {"id", "favorite"}
+            or not _valid_voice_id(payload["id"]) or type(payload["favorite"]) is not bool):
+        return {"ok": False, "kind": "validation", "message": "Provide a local voice ID and favorite boolean."}
+    vid, favorite = payload["id"], payload["favorite"]
+    try:
+        with _STATE_LOCK:
+            state = _impl()._library_state(strict=True)
+            if not _scan_voices(vid):
+                return {"ok": False, "kind": "not_found", "message": "Unknown voice ID."}
+            state["favorites"] = [v for v in state["favorites"] if v != vid]
+            if favorite:
+                state["favorites"].append(vid)
+            _write_library(state)
+    except (OSError, ValueError):
+        return {"ok": False, "kind": "write", "message": "Could not save favorite."}
+    _notify_change()
+    return {"ok": True, "id": vid, "favorite": favorite}
+
+
+def _restore_voice(vid: str) -> None:
+    """Re-importing an existing Fish voice restores it without replacing its files."""
+    with _STATE_LOCK:
+        state = _impl()._library_state(strict=True)
+        if vid in state["removed"]:
+            if not _impl()._catalog(_llamacpp_cfg(), vid, include_removed=True):
+                raise ValueError("Voice files are incomplete.")
+            state["removed"].remove(vid)
+            _write_library(state)
+            _notify_change()
+
+
+_VOICE_FILES = {"voice.json", "reference.txt", "reference.mp3", "reference.wav"}
+
+
+def _plain_path(path: Path, *, directory=False) -> bool:
+    """Reject symlinks, Windows junctions/reparse points, and non-regular files."""
+    info = path.lstat()
+    return (not (getattr(info, "st_file_attributes", 0) & 0x400)
+            and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+            and (directory or info.st_nlink == 1))
+
+
+def _voice_file_owners() -> dict:
+    """Include hidden voices and explicit config overrides when protecting files."""
+    owners = {}
+    cfg = _llamacpp_cfg()
+    for row in _impl()._catalog(cfg, include_removed=True):
+        folder = Path(row["audio"]).parent
+        for name in _VOICE_FILES:
+            path = (folder / name).resolve()
+            owners.setdefault(path, set()).add(row["id"])
+    for key in ("speaker_ref_audio", "speaker_ref_text_file"):
+        if cfg.get(key):
+            path = Path(_expand(cfg[key])).resolve()
+            owners.setdefault(path, set()).add(None)
+    return owners
+
+
+def _deletable_voice_files(row: dict, owners=None) -> Optional[list[Path]]:
+    """Only a dedicated voice folder inside the profile's default managed root.
+    A configured external root, linked path or folder with other files is never
+    eligible for permanent deletion. Never recursively delete a directory.
+    """
+    try:
+        home = Path(_impl()._home()).resolve()
+        root = home / "voices" / "llamacpp-tts"
+        expected = root / row["id"]
+        folder = Path(row["audio"]).parent
+        if (folder.resolve() != expected or root.resolve() != root
+                or not _plain_path(root, directory=True)
+                or not _plain_path(folder, directory=True)):
+            return None
+        # Only the standard plugin voice artifacts; leave unexpected or linked
+        # files, user-configured references and any external source untouched.
+        files = list(folder.iterdir())
+        if not files or any(p.name not in _VOICE_FILES or not _plain_path(p) for p in files):
+            return None
+        if owners is None:
+            owners = _voice_file_owners()
+        if any(owners.get(p.resolve(), set()) - {row["id"]} for p in files):
+            return None
+        return files
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return None
+
+
+def _remove_voice(payload: dict) -> dict:
+    if (not isinstance(payload, dict) or set(payload) != {"id", "delete_files"}
+            or not _valid_voice_id(payload["id"]) or type(payload["delete_files"]) is not bool):
+        return {"ok": False, "kind": "validation", "message": "Provide a local voice ID and delete_files boolean."}
+    vid, delete_files = payload["id"], payload["delete_files"]
+    removed = False
+    try:
+        with _STATE_LOCK:
+            state = _impl()._library_state(strict=True)
+            row = next(iter(_scan_voices(vid)), None)
+            if not row:
+                return {"ok": False, "kind": "not_found", "message": "Unknown voice ID."}
+            files = _deletable_voice_files(row) if delete_files else None
+            if delete_files and files is None:
+                return {"ok": False, "kind": "protected", "message": "Files are outside the dedicated managed voice folder, linked, shared or contain extra files. Remove the voice only."}
+            selection = _read_state()
+            if selection and selection.get("voice_id") == vid:
+                _write_state({"voice_id": None})
+            state["favorites"] = [v for v in state["favorites"] if v != vid]
+            state["removed"] = list(dict.fromkeys([*state["removed"], vid]))
+            _write_library(state)
+            removed = True
+            if files is not None:
+                # Revalidate before disk writes; do not follow links or use rmtree.
+                verified = _deletable_voice_files(row)
+                if verified is None or set(verified) != set(files):
+                    raise OSError("Voice files changed during removal")
+                folder = files[0].parent
+                for file in files:
+                    if not _plain_path(folder, directory=True) or not _plain_path(file):
+                        raise OSError("Voice files changed during removal")
+                    file.unlink()
+                folder.rmdir()
+    except (OSError, ValueError, RuntimeError):
+        if removed:
+            _notify_change()
+            return {"ok": False, "removed": True, "kind": "io",
+                    "message": "Voice removed from the list, but some files could not be deleted. Check the voice folder."}
+        return {"ok": False, "kind": "write", "message": "Could not remove voice. Check the current selection and try again."}
+    _notify_change()
+    return {"ok": True, "removed": True, "id": vid, "files_deleted": delete_files}
+
+
 def _select_voice(vid: str, *, check_only=False) -> dict:
+    with _STATE_LOCK:
+        return _select_voice_locked(vid, check_only=check_only)
+
+
+def _select_voice_locked(vid: str, *, check_only=False) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", vid):
         return {"ok": False, "kind": "bad_request", "message": "Invalid voice ID"}
     selected = {"mode": "none"}
@@ -217,7 +364,7 @@ def _select_voice(vid: str, *, check_only=False) -> dict:
 def _current_selection() -> dict:
     state = _read_state()
     vid = (state or {}).get("voice_id")
-    if not vid:
+    if not vid or vid in _impl()._library_state()["removed"]:
         return {"mode": "none"}
     title = next((v["title"] for v in _scan_voices(vid)), vid)
     return {"mode": "voice", "id": vid, "title": title}
