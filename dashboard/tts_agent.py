@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from . import tts_common as C
 
-AGENT_REVISION = "0.3.14"
+AGENT_REVISION = "0.3.15"
 _LOCK = threading.Lock()
 
 

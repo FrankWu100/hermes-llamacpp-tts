@@ -16,7 +16,7 @@ const hostApi = {
   onEvent: (name, handler) => { assert.equal(name, 'plugin.llamacpp-tts.settings.changed'); eventHandler = handler; return () => {} }
 }
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
-const runtime = {role: "dashboard", revision: "0.3.14", pid: 1234, loaded_at: 10, config_writer: "modern"}
+const runtime = {role: "dashboard", revision: "0.3.15", pid: 1234, loaded_at: 10, config_writer: "modern"}
 const data = {
   'llamacpp-tts-status': { ok: true, api: 10, settings, runtime },
   'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample', original_title: 'Sample', original_description: 'Original description', custom_name: '', custom_note: '' }] },
@@ -219,6 +219,10 @@ render()
 const update = () => label('pluginUpdate')
 assert(update() && !update().disabled)
 assert.equal(update().style.marginRight, 6)
+assert.equal(update().style.borderColor, 'color-mix(in srgb, var(--ui-status-warning, var(--ui-yellow)) 55%, transparent)')
+assert.equal(update().style.color, 'var(--ui-status-warning, var(--ui-yellow))')
+assert.equal(update().style.backgroundColor, 'color-mix(in srgb, var(--ui-status-warning, var(--ui-yellow)) 12%, transparent)')
+assert.doesNotMatch(JSON.stringify(update().style), /--ui-(warm|accent)/)
 const footer = items.find(p => p.style?.gap === 6 && Array.isArray(p.children)
   && p.children.some(c => c?.children === 'pluginUpdate'))
 assert(footer)
@@ -377,7 +381,7 @@ data['llamacpp-tts-status'].api = 8
 status.runtime = {...runtime, revision: '0.3.7'}
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.14 · Backend 0.3.7 · PID 1234'))
+assert(label('UI 0.3.15 · Backend 0.3.7 · PID 1234'))
 assert(!previewButton().disabled)
 select('advancedHeading').onClick()
 render()
@@ -387,7 +391,7 @@ assert(!label('applyButton').disabled)
 delete status.runtime
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.14 · Backend —'))
+assert(label('UI 0.3.15 · Backend —'))
 assert(!label('applyButton').disabled)
 status.runtime = runtime
 render()
