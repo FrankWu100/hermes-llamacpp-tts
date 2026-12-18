@@ -16,7 +16,7 @@ const hostApi = {
   onEvent: (name, handler) => { assert.equal(name, 'plugin.llamacpp-tts.settings.changed'); eventHandler = handler; return () => {} }
 }
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
-const runtime = {role: "dashboard", revision: "0.3.15", pid: 1234, loaded_at: 10, config_writer: "modern"}
+const runtime = {role: "dashboard", revision: "0.3.16", pid: 1234, loaded_at: 10, config_writer: "modern"}
 const data = {
   'llamacpp-tts-status': { ok: true, api: 10, settings, runtime },
   'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample', original_title: 'Sample', original_description: 'Original description', custom_name: '', custom_note: '' }] },
@@ -30,7 +30,7 @@ const status = data['llamacpp-tts-status']
 const live = { ...data['llamacpp-tts-models'], base_url: settings.base_url, online: true, preferred: 'drama3' }
 status.router = live
 function jsx(type, props) { items.push(props); return props }
-const {VoiceDialog: dialog, Chip, $dialogOpen, $playTarget, $phase, statusPath} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\nCTX = {rest: captureRpc}; previewVoice = capturePreview; playSample = captureSample; playCloudSample = captureCloudSample; playCloneSample = captureCloneSample; stopPreview = captureStop; ({VoiceDialog, Chip, $dialogOpen, $playTarget, $phase, statusPath})', {
+const {VoiceDialog: dialog, Chip, $dialogOpen, $playTarget, $phase, statusPath, setUpdatePreview} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\nCTX = {rest: captureRpc}; previewVoice = capturePreview; playSample = captureSample; playCloudSample = captureCloudSample; playCloneSample = captureCloneSample; stopPreview = captureStop; ({VoiceDialog, Chip, $dialogOpen, $playTarget, $phase, statusPath, setUpdatePreview: enabled => { previewUpdateButton = enabled }})', {
   btoa, haptic: () => {}, captureRpc: async (url, options) => { lastRpc = {url, options}; return {ok:true} },
   capturePreview: (...args) => { preview = args },
   captureSample: id => { sample = id }, captureCloudSample: id => { addSample = ['fish', id] }, captureCloneSample: file => { addSample = ['local', file.name] }, captureStop: () => { stoppedPlayback = true },
@@ -207,8 +207,17 @@ assert(items.filter(p => p['data-voice-id']).every(p => p.style.height === 40))
 data['llamacpp-tts-voices'].voices = originalRows
 console.log('Native event refresh and default voice UI passed')
 
-// Native updater handoff: only shown for a known Hermes receipt, no additional RPC.
+// Temporary visual-preview override; does not alter update delivery or navigation.
 drafts.length = 0
+render()
+assert(label('pluginUpdate') && !label('pluginUpdate').disabled)
+status.plugin_update_available = false
+render()
+assert(label('pluginUpdate'))
+setUpdatePreview(false)
+delete status.plugin_update_available
+
+// Native updater handoff: only shown for a known Hermes receipt, no additional RPC.
 render()
 assert(!label('pluginUpdate'))
 status.plugin_update_available = false
@@ -381,7 +390,7 @@ data['llamacpp-tts-status'].api = 8
 status.runtime = {...runtime, revision: '0.3.7'}
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.15 · Backend 0.3.7 · PID 1234'))
+assert(label('UI 0.3.16 · Backend 0.3.7 · PID 1234'))
 assert(!previewButton().disabled)
 select('advancedHeading').onClick()
 render()
@@ -391,7 +400,7 @@ assert(!label('applyButton').disabled)
 delete status.runtime
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.15 · Backend —'))
+assert(label('UI 0.3.16 · Backend —'))
 assert(!label('applyButton').disabled)
 status.runtime = runtime
 render()

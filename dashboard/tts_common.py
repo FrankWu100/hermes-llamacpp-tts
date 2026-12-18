@@ -32,7 +32,7 @@ from typing import Any, Optional
 
 PLUGIN_NAME = "llamacpp-tts"
 # Embedded in the actual loaded code (do not read the installed manifest).
-RUNTIME_REVISION = "0.3.15"
+RUNTIME_REVISION = "0.3.16"
 _LOADED_AT = time.time()
 _CONFIG_WRITER = "not_used"
 
