@@ -28,11 +28,11 @@ import {
   useQuery,
   useValue
 } from '@hermes/plugin-sdk'
-import { jsx, jsxs } from 'react/jsx-runtime'
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const ID = 'llamacpp-tts'
-const FRONTEND_REVISION = '0.3.13'
+const FRONTEND_REVISION = '0.3.14'
 const statusPath = '/status?frontend_revision=' + encodeURIComponent(FRONTEND_REVISION)
 
 /** Set in register(); components below close over it. */
@@ -1480,12 +1480,16 @@ function Chip() {
     : statusQ.isError || !status?.router?.online ? t('statusOffline')
     : !available ? t('noModel')
     : selected?.mode === 'voice' ? selected.title || selected.id : t('defaultVoiceShort')
-  return jsx(Tip, {
-    label: t('chipTip'),
-    children: jsxs('span', { className: 'inline-flex h-full items-center', children: [
-      jsx('button', {
+  // The native status bar styles its direct child as the interactive chip.
+  // Tip is an asChild trigger, so wrapping the button in a span applies the
+  // Portal chip's padding to that span and leaves a smaller hover/click area.
+  // Keep the dialog as a sibling, not inside the tooltip's trigger.
+  return jsxs(Fragment, { children: [
+    jsx(Tip, {
+      label: t('chipTip'),
+      children: jsx('button', {
         className: cn(
-          'inline-flex h-full items-center gap-1 px-1.5 text-[0.6875rem] transition-colors',
+          'inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] transition-colors',
           'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
         ),
         type: 'button',
@@ -1497,10 +1501,10 @@ function Chip() {
               jsx('span', { children: label })
             ] })
           : `🎙 ${phase === 'playing' ? '♪ ' : ''}${label}`
-      }),
-      open ? jsx(VoiceDialog, { onClose: () => $dialogOpen.set(false) }) : null
-    ] })
-  })
+      })
+    }),
+    open ? jsx(VoiceDialog, { onClose: () => $dialogOpen.set(false) }) : null
+  ] })
 }
 
 // ---------------------------------------------------------------- registration

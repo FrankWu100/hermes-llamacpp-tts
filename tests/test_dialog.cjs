@@ -16,7 +16,7 @@ const hostApi = {
   onEvent: (name, handler) => { assert.equal(name, 'plugin.llamacpp-tts.settings.changed'); eventHandler = handler; return () => {} }
 }
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
-const runtime = {role: "dashboard", revision: "0.3.13", pid: 1234, loaded_at: 10, config_writer: "modern"}
+const runtime = {role: "dashboard", revision: "0.3.14", pid: 1234, loaded_at: 10, config_writer: "modern"}
 const data = {
   'llamacpp-tts-status': { ok: true, api: 10, settings, runtime },
   'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample', original_title: 'Sample', original_description: 'Original description', custom_name: '', custom_note: '' }] },
@@ -34,7 +34,7 @@ const {VoiceDialog: dialog, Chip, $dialogOpen, $playTarget, $phase, statusPath} 
   btoa, haptic: () => {}, captureRpc: async (url, options) => { lastRpc = {url, options}; return {ok:true} },
   capturePreview: (...args) => { preview = args },
   captureSample: id => { sample = id }, captureCloudSample: id => { addSample = ['fish', id] }, captureCloneSample: file => { addSample = ['local', file.name] }, captureStop: () => { stoppedPlayback = true },
-  jsx, jsxs: jsx, atom, useValue: x => x.get(), cn: () => '', usePluginI18n: () => x => x,
+  jsx, jsxs: jsx, atom, useValue: x => x.get(), cn: (...classes) => classes.filter(Boolean).join(' '), usePluginI18n: () => x => x,
   useState(value) {
     const id = index++
     if (!(id in drafts)) drafts[id] = value
@@ -45,7 +45,7 @@ const {VoiceDialog: dialog, Chip, $dialogOpen, $playTarget, $phase, statusPath} 
   queryClient: {invalidateQueries: ({queryKey}) => invalidations.push(queryKey[0]), setQueryData: ([key], updater) => { data[key] = updater(data[key]) }},
   useQuery: q => ({data: data[q.queryKey[0]], isError: q.queryKey[0] === 'llamacpp-tts-status' && statusError}),
   useMutation: options => ({ mutate: p => { applied = p; activeMutation = options } }),
-  Tip: 0, Dialog: 1, DialogContent: 2, DialogFooter: 3, DialogHeader: 4, DialogTitle: 5
+  Fragment: Symbol('Fragment'), Tip: 0, Dialog: 1, DialogContent: 2, DialogFooter: 3, DialogHeader: 4, DialogTitle: 5
 })
 function render() { items = []; index = 0; dialog({onClose: () => { closeCount++ }}) }
 const label = name => items.find(p => p.children === name)
@@ -361,7 +361,12 @@ console.log('Uniform line icons and active-only stop controls passed')
 // server details or the user's private local filesystem path.
 status.selection_file = 'C:/Users/Example/private/selected-voice.json'
 chip()
-assert(items.some(p => p.label === 'chipTip'))
+const chipTip = items.find(p => p.label === 'chipTip')
+assert(chipTip)
+assert.equal(chipTip.children.type, 'button')
+assert(chipTip.children.className.includes('h-full'))
+assert(chipTip.children.className.includes('rounded-none'))
+assert(chipTip.children.className.includes('hover:bg-(--chrome-action-hover)'))
 assert(!JSON.stringify(items).includes(status.selection_file))
 assert(!JSON.stringify(items).includes(settings.base_url))
 console.log('Concise status bar tooltip passed')
@@ -372,7 +377,7 @@ data['llamacpp-tts-status'].api = 8
 status.runtime = {...runtime, revision: '0.3.7'}
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.13 · Backend 0.3.7 · PID 1234'))
+assert(label('UI 0.3.14 · Backend 0.3.7 · PID 1234'))
 assert(!previewButton().disabled)
 select('advancedHeading').onClick()
 render()
@@ -382,7 +387,7 @@ assert(!label('applyButton').disabled)
 delete status.runtime
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.13 · Backend —'))
+assert(label('UI 0.3.14 · Backend —'))
 assert(!label('applyButton').disabled)
 status.runtime = runtime
 render()
@@ -527,8 +532,11 @@ async function testAddFlow() {
   render()
   assert(!label('discardPrompt') && !label('applyButton').disabled)
   $dialogOpen.set(true)
-  items = []; Chip()
-  items.find(p => p.type === 'button').onClick()
+  items = []; const openChip = Chip()
+  assert.equal(openChip.children[0].label, 'chipTip')
+  assert.equal(openChip.children[0].children.type, 'button')
+  assert.equal(typeof openChip.children[1].onClose, 'function')
+  openChip.children[0].children.onClick()
   render()
   assert(label('discardPrompt') && closeCount === beforeClose)
   label('discardChanges').onClick()
