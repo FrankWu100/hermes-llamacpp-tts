@@ -32,7 +32,7 @@ import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const ID = 'llamacpp-tts'
-const FRONTEND_REVISION = '0.3.16'
+const FRONTEND_REVISION = '0.3.17'
 const statusPath = '/status?frontend_revision=' + encodeURIComponent(FRONTEND_REVISION)
 
 /** Set in register(); components below close over it. */
@@ -79,8 +79,6 @@ const VOICE_LIST_STYLE = {
 
 // Use the host's native plugin manager; the plugin never runs an update itself.
 const PLUGIN_SETTINGS_ROUTE = '/capabilities?tab=plugins&plugin=' + encodeURIComponent(ID)
-// TEMPORARY: force the native Update affordance for a visual check; remove after approval.
-let previewUpdateButton = true
 const UPDATE_BUTTON_STYLE = {
   marginRight: 6,
   // Match Hermes warning ink, falling back to its native yellow palette.
@@ -611,7 +609,7 @@ function VoiceDialog({ onClose }) {
   })
   const status = statusQ.data?.ok ? statusQ.data : null
   const settings = status?.settings
-  const updateAvailable = !!status && (previewUpdateButton || status.plugin_update_available === true)
+  const updateAvailable = status?.plugin_update_available === true
     && !statusQ.isError && typeof host.navigate === 'function'
   const nd = nodeDraft || settings || {}
   const base = nodeKey(nd.base_url)
