@@ -81,7 +81,7 @@ Select a voice (◐) and click **Play** in **Voice preview** to preview it with 
 
 The main dialog keeps connection, voices and preview visible. **Advanced settings** opens the synthesis parameters and copyable voice storage location. Closing with unapplied settings asks whether to discard them; adding, editing, favoriting and removing library voices are independent of Apply.
 
-Use the star next to a voice to favorite it. Favorites appear above other reference voices without changing the active selection; Default voice stays at the top. The gear opens voice settings. **Remove** opens a separate confirmation with two choices:
+Use the star next to a voice to favorite it. Favorites appear above other reference voices without changing the active selection; Default voice stays at the top. The voice list reserves five rows (including Default) and scrolls when there are more voices. The gear opens voice settings. **Remove** opens a separate confirmation with two choices:
 
 - **Remove voice only** (default): remove the voice from the current profile's list, keeping its local reference audio, transcript and metadata.
 - **Remove voice and local files**: delete the dedicated voice folder's standard files. This option is available only in the profile's default plugin-managed storage; external roots, linked/shared files, explicitly configured reference files and folders containing unexpected files are protected. If active, the removed voice falls back to Default voice.
@@ -97,7 +97,7 @@ To import a public reference sample from Fish Audio, if you have the necessary p
 3. Listen to the public reference sample if desired. Confirm your rights and permissions, then select **Import voice**.
 4. The imported voice is staged in the main dialog. Click **Apply** to make it active.
 
-The plugin fetches public metadata and downloads the existing preview sample from the returned media URL. Public lookup, sample audition and import currently work without a Fish Audio API key; access may change. Audition and import use the first sample with audio and a transcript; sample downloads are limited to 8 MB. Existing local voice directories are never overwritten; re-importing a voice removed from the list restores its existing files.
+The plugin fetches public metadata and downloads the existing preview sample from the returned media URL. Public lookup, sample audition and import currently work without a Fish Audio API key; access may change. Audition and import use the first sample with audio and a transcript; sample downloads are limited to 8 MB. Re-importing reuses a complete local reference pair and restores the voice to the list, even if it was previously removed. A legacy folder missing metadata is completed without downloading the audio again. An incomplete reference pair is downloaded again as a matched audio/transcript pair; conflicting old files are preserved in a `.fish-import-backup-*` directory inside the voice folder. Linked/shared files are protected, and folders containing backups remain protected from permanent deletion in the UI. Import only reports success after the voice is selectable.
 
 Imported voices record their source, the import time, and the user's rights acknowledgement in `voice.json`. The off-platform license is recorded as unknown; acknowledgement is not independent verification of permission.
 

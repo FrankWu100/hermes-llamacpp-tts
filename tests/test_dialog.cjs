@@ -8,7 +8,7 @@ const atom = value => ({ get: () => value, set: v => { value = v } })
 const invalidations = []
 const drafts = []
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
-const runtime = {role: "dashboard", revision: "0.3.11", pid: 1234, loaded_at: 10, config_writer: "modern"}
+const runtime = {role: "dashboard", revision: "0.3.12", pid: 1234, loaded_at: 10, config_writer: "modern"}
 const data = {
   'llamacpp-tts-status': { ok: true, api: 10, settings, runtime },
   'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample', original_title: 'Sample', original_description: 'Original description', custom_name: '', custom_note: '' }] },
@@ -176,6 +176,19 @@ render()
 const defaultRow = items.find(p => p.onClick && Array.isArray(p.children)
   && JSON.stringify(p.children.slice(1)).includes('defaultVoice'))
 assert.equal(defaultRow.children[0].children, '●')
+assert.equal(defaultRow.children.at(-1).children.map(p => p.children).join(','), 'defaultVoice,defaultVoiceDescription')
+const voiceList = () => items.find(p => p.ref && p.style?.overflowY === 'auto')
+assert.equal(defaultRow.style.height, 40)
+assert.equal(voiceList().style.height, 5 * defaultRow.style.height + 2)
+assert.equal(voiceList().style.flexShrink, 0)
+assert(items.filter(p => p['data-voice-id']).every(p => p.style.height === defaultRow.style.height))
+const originalRows = data['llamacpp-tts-voices'].voices
+data['llamacpp-tts-voices'].voices = Array.from({length: 9}, (_, i) => ({id: 'voice' + i, title: 'Voice ' + i}))
+render()
+assert.equal(voiceList().children.length, 10)
+assert.equal(voiceList().style.height, 202)
+assert(items.filter(p => p['data-voice-id']).every(p => p.style.height === 40))
+data['llamacpp-tts-voices'].voices = originalRows
 console.log('Native event refresh and default voice UI passed')
 
 // Edit metadata without selecting a different reference or applying TTS settings.
@@ -276,7 +289,7 @@ data['llamacpp-tts-status'].api = 8
 status.runtime = {...runtime, revision: '0.3.7'}
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.11 · Backend 0.3.7 · PID 1234'))
+assert(label('UI 0.3.12 · Backend 0.3.7 · PID 1234'))
 assert(!previewButton().disabled)
 select('advancedHeading').onClick()
 render()
@@ -286,7 +299,7 @@ assert(!label('applyButton').disabled)
 delete status.runtime
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.11 · Backend —'))
+assert(label('UI 0.3.12 · Backend —'))
 assert(!label('applyButton').disabled)
 status.runtime = runtime
 render()
@@ -412,7 +425,11 @@ async function testAddFlow() {
   assert.equal(lastRpc.url, '/cloud_import')
   assert.equal(lastRpc.options.body.select, false)
   assert.equal(lastRpc.options.body.rights_acknowledged, true)
-  activeMutation.onSuccess({ok: true, voice: {id, title: 'Cloud voice'}}, applied)
+  activeMutation.onSuccess({ok: true, already_exists: true, voice: {id, title: 'Cloud voice', selectable: false}}, applied)
+  render()
+  assert(label('cloudDownload') && label('applyButton').disabled)
+  label('cloudDownload').onClick()
+  activeMutation.onSuccess({ok: true, already_exists: true, voice: {id, title: 'Cloud voice', selectable: true}}, applied)
   render()
   assert(!label('cloudDownload') && !label('applyButton').disabled)
   assert.equal(current.selected.mode, 'none')
@@ -434,6 +451,27 @@ async function testAddFlow() {
   label('discardChanges').onClick()
   assert.equal(closeCount, beforeClose + 1)
   $dialogOpen.set(false)
+
+  // A public voice with no remote sample can still be restored from its local pair.
+  drafts.length = 0
+  render()
+  add().onClick()
+  render()
+  items.find(p => p.placeholder === 'cloudIdPlaceholder').onChange(id)
+  render()
+  label('cloudFetch').onClick()
+  activeMutation.onSuccess({ok: true, voice: {id, title: 'Local reference', samples: [], local_reference_available: true}}, id)
+  render()
+  assert(label('cloudLocalAvailable') && label('cloudDownload').disabled)
+  items.find(p => p.type === 'checkbox').onChange({target: {checked: true}})
+  render()
+  assert(!label('cloudDownload').disabled)
+  label('cloudDownload').onClick()
+  activeMutation.onSuccess({ok: true, repaired: true, voice: {id, title: 'Local reference', selectable: true}}, applied)
+  render()
+  assert(!label('cloudDownload') && !label('applyButton').disabled)
+  label('applyButton').onClick()
+  assert.equal(applied.voice, id)
 
   // Clone keeps input local until audition or explicit create. The choice is remembered.
   drafts.length = 0

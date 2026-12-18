@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 import json
 import os
 import re
-import shutil
+import tempfile
+from pathlib import Path
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -68,11 +69,37 @@ def _cloud_download_sample(sample: dict, timeout=12):
     req = urllib.request.Request(str(sample["audio"]))
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         blob = resp.read(_SAMPLE_MAX_BYTES + 1)
-    is_wav = blob[:4] == b"RIFF" and blob[8:12] == b"WAVE"
-    is_mp3 = blob[:3] == b"ID3" or (len(blob) >= 2 and blob[0] == 255 and blob[1] & 224 == 224)
-    if len(blob) > _SAMPLE_MAX_BYTES or not (is_wav if ext == ".wav" else is_mp3):
+    if len(blob) > _SAMPLE_MAX_BYTES or not _cloud_audio_header(blob, ext):
         raise ValueError("unexpected sample size or format")
     return blob, ext
+
+
+def _cloud_audio_header(blob: bytes, ext: str) -> bool:
+    if ext == ".wav":
+        return blob[:4] == b"RIFF" and blob[8:12] == b"WAVE"
+    return blob[:3] == b"ID3" or (len(blob) >= 2 and blob[0] == 255 and blob[1] & 224 == 224)
+
+
+def _cloud_has_reference(folder: Path) -> bool:
+    """Check the same audio preference and transcript used by the catalog."""
+    try:
+        audio = next((folder / name for name in ("reference.mp3", "reference.wav")
+                      if (folder / name).is_file()), None)
+        if audio is None or not (folder / "reference.txt").read_text(encoding="utf-8-sig").strip():
+            return False
+        with audio.open("rb") as fh:
+            return _cloud_audio_header(fh.read(12), audio.suffix)
+    except (OSError, ValueError):
+        return False
+
+
+def _cloud_has_metadata(folder: Path) -> bool:
+    try:
+        meta = json.loads((folder / "voice.json").read_text(encoding="utf-8-sig"))
+        return (isinstance(meta, dict) and all(not meta.get(key) or
+                isinstance(meta[key], (list, str, dict)) for key in ("tags", "languages")))
+    except (OSError, ValueError):
+        return False
 
 
 def _cloud_sanitize_voice(vid: str, voice: dict) -> dict:
@@ -111,6 +138,42 @@ def _cloud_write_metadata(vdir: str, vid: str, voice: dict) -> None:
         json.dump(metadata, fh, ensure_ascii=False, indent=2)
 
 
+def _cloud_publish_repair(C, folder: Path, staged: Path, replace: set[str], vid: str) -> None:
+    """Install a repaired reference pair/metadata, preserving conflicting files.
+
+    Keep backups inside the voice folder (not additional catalog voices). Linked
+    or shared files are protected; a file-system failure rolls back the moves.
+    """
+    if not C._plain_path(folder, directory=True):
+        raise ValueError("Voice folder is linked")
+    conflicts = [folder / name for name in sorted(replace)
+                 if os.path.lexists(folder / name)]
+    owners = C._voice_file_owners()
+    if any(not C._plain_path(path) or owners.get(path.resolve(), set()) - {vid}
+           for path in conflicts):
+        raise ValueError("Voice files are protected")
+    backup = Path(tempfile.mkdtemp(prefix=".fish-import-backup-", dir=folder)) if conflicts else None
+    moved, installed = [], []
+    try:
+        for path in conflicts:
+            path.rename(backup / path.name)
+            moved.append(path)
+        for path in staged.iterdir():
+            dest = folder / path.name
+            if os.path.lexists(dest):
+                raise FileExistsError(dest)
+            path.rename(dest)
+            installed.append(dest)
+    except OSError:
+        for path in installed:
+            path.unlink()
+        for path in moved:
+            (backup / path.name).rename(path)
+        if backup is not None:
+            backup.rmdir()
+        raise
+
+
 def setup(router, C) -> None:
     @router.get("/cloud_model")
     def get_cloud_model(id: str) -> dict:
@@ -120,7 +183,9 @@ def setup(router, C) -> None:
         voice, error = _cloud_public_voice(vid)
         if error:
             return error
-        return {"ok": True, "voice": _cloud_sanitize_voice(vid, voice)}
+        info = _cloud_sanitize_voice(vid, voice)
+        info["local_reference_available"] = _cloud_has_reference(Path(C._clone_root()) / vid)
+        return {"ok": True, "voice": info}
 
     @router.get("/cloud_sample")
     def get_cloud_sample(id: str) -> dict:
@@ -142,7 +207,7 @@ def setup(router, C) -> None:
 
     @router.post("/cloud_import")
     def post_cloud_import(payload: dict) -> dict:
-        """Import one public preview and transcript without overwriting a voice."""
+        """Reuse complete local voices or repair incomplete imports safely."""
         payload = payload or {}
         vid = str(payload.get("id") or "").strip().lower()
         if not _CLOUD_ID_RE.match(vid):
@@ -156,44 +221,61 @@ def setup(router, C) -> None:
             return error
 
         root = C._clone_root()
-        vdir = os.path.join(root, vid)
-        title = voice.get("title") or vid
-        if os.path.isdir(vdir):
-            try:
+        folder = Path(root) / vid
+        # A directory is not proof of import. Legacy or interrupted imports can
+        # lack metadata, audio or the matching transcript.
+        try:
+            with C._STATE_LOCK:
+                existed = os.path.lexists(folder)
+                if existed and not folder.is_dir():
+                    return {"ok": False, "kind": "io", "message": "Voice path is not a directory."}
+                needs_reference = not _cloud_has_reference(folder)
+                needs_metadata = not _cloud_has_metadata(folder)
+                if needs_reference or needs_metadata:
+                    os.makedirs(root, exist_ok=True)
+                    with tempfile.TemporaryDirectory(prefix=".fish-import-", dir=root) as tmp:
+                        staged = Path(tmp) / "voice"
+                        staged.mkdir()
+                        replace = set()
+                        if needs_reference:
+                            sample = _cloud_reference_sample(voice)
+                            if not sample:
+                                return {"ok": False, "kind": "api", "message": "No audio sample with a transcript."}
+                            try:
+                                blob, ext = _cloud_download_sample(sample)
+                            except Exception:
+                                # Never expose signed media URLs.
+                                return {"ok": False, "kind": "download", "message": "Could not download sample."}
+                            (staged / ("reference" + ext)).write_bytes(blob)
+                            (staged / "reference.txt").write_text(str(sample["text"]).strip(), encoding="utf-8")
+                            # Replace the *pair*, not just one missing half. The
+                            # previous audio and transcript may not match the current sample.
+                            replace.update(("reference.mp3", "reference.wav", "reference.txt"))
+                        if needs_metadata:
+                            _cloud_write_metadata(str(staged), vid, voice)
+                            replace.add("voice.json")
+                        if existed:
+                            _cloud_publish_repair(C, folder, staged, replace, vid)
+                        else:
+                            staged.rename(folder)
                 C._restore_voice(vid)
-            except (OSError, ValueError):
-                return {"ok": False, "kind": "write", "message": "Could not restore voice. Check the existing files."}
-            return {"ok": True, "already_exists": True, "root": root,
-                    "message": "already downloaded — existing files kept",
-                    "voice": {"id": vid, "title": title,
-                              "selectable": C._select_voice(vid, check_only=True)["ok"]}}
-        try:
-            os.makedirs(vdir, exist_ok=False)
-        except OSError as exc:
-            return {"ok": False, "kind": "io", "message": f"cannot create {vdir}: {exc}"}
-
-        sample = _cloud_reference_sample(voice)
-        if not sample:
-            shutil.rmtree(vdir, ignore_errors=True)
-            return {"ok": False, "kind": "api", "message": "No audio sample with a transcript."}
-        try:
-            blob, ext = _cloud_download_sample(sample)
-            ref_audio = os.path.join(vdir, "reference" + ext)
-            ref_txt = os.path.join(vdir, "reference.txt")
-            with open(ref_audio, "wb") as fh:
-                fh.write(blob)
-            with open(ref_txt, "w", encoding="utf-8") as fh:
-                fh.write(str(sample["text"]).strip())
-            _cloud_write_metadata(vdir, vid, voice)
-            C._restore_voice(vid)
-            if select:
-                C._write_state({"voice_id": vid})
-        except Exception:
-            # Do not expose signed URLs in error messages.
-            shutil.rmtree(vdir, ignore_errors=True)
-            return {"ok": False, "kind": "download", "message": "Could not download or save sample."}
-        return {
-            "ok": True, "already_exists": False, "selected": select, "root": root, "saved": 1,
-            "voice": {"id": vid, "title": title, "audio": ref_audio,
-                      "transcript": ref_txt, "current": select},
-        }
+                verified = C._select_voice(vid, check_only=True)
+                if not verified["ok"]:
+                    return {"ok": False, "kind": "incomplete_voice",
+                            "message": "Voice is not selectable after import. Check the reference files."}
+                row = next(iter(C._scan_voices(vid)), None)
+                if not row:
+                    return {"ok": False, "kind": "incomplete_voice", "message": "Imported voice is missing from the library."}
+                if select:
+                    C._write_state({"voice_id": vid})
+                repaired = existed and (needs_reference or needs_metadata)
+                C._notify_change()
+                return {
+                    "ok": True, "already_exists": existed and not repaired, "repaired": repaired,
+                    "selected": select, "root": root, "saved": int(needs_reference),
+                    "voice": {"id": vid, "title": row["title"], "audio": row["audio"],
+                              "transcript": row["transcript"], "selectable": True, "current": select},
+                }
+        except (OSError, ValueError, RuntimeError):
+            return {"ok": False, "kind": "write",
+                    "message": "Could not restore or save voice. Check existing files and permissions."}

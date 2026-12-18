@@ -32,7 +32,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const ID = 'llamacpp-tts'
-const FRONTEND_REVISION = '0.3.11'
+const FRONTEND_REVISION = '0.3.12'
 const statusPath = '/status?frontend_revision=' + encodeURIComponent(FRONTEND_REVISION)
 
 /** Set in register(); components below close over it. */
@@ -64,6 +64,15 @@ const ADD_SAMPLE_API_MIN = 10
 // The preview selector and Play/Stop control share a fixed border-box height.
 // An inline-flex child inside a normal button otherwise creates a baseline gap.
 const PREVIEW_CONTROL_STYLE = { height: 28, minHeight: 28, boxSizing: 'border-box', paddingBlock: 0, lineHeight: '16px' }
+
+// Five equally sized rows, including Default; overflow scrolls within the list.
+const VOICE_ROW_HEIGHT = 40
+const VOICE_ROW_STYLE = { height: VOICE_ROW_HEIGHT, boxSizing: 'border-box' }
+const VOICE_LIST_STYLE = {
+  height: VOICE_ROW_HEIGHT * 5 + 2, boxSizing: 'border-box', flexShrink: 0,
+  overflowY: 'auto', scrollbarWidth: 'thin',
+  scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent'
+}
 
 const FISH_VOICE_LIBRARY = 'https://fish.audio/app/voice-library/'
 const FISH_TERMS = 'https://fish.audio/terms/'
@@ -803,6 +812,7 @@ function VoiceDialog({ onClose }) {
   // Never show an earlier lookup or reuse its acknowledgement for another ID.
   const cloudResult = cloudInfo?.id === parsedCloudId ? cloudInfo : null
   const cloudSample = (cloudResult?.samples || []).find(s => s.audio_available && String(s.text || '').trim())
+  const cloudImportable = !!cloudSample || cloudResult?.local_reference_available === true
 
   const cloudM = useMutation({
     mutationFn: async (id) => {
@@ -830,14 +840,18 @@ function VoiceDialog({ onClose }) {
     },
     onSuccess: (res) => {
       if (res && res.ok) {
-        host.notify({ kind: 'info', message: res.already_exists ? t('cloudExists') : `${t('cloudDone')}: ${res.voice.title}` })
+        if (!res.voice?.id || res.voice.selectable === false) {
+          host.notify({ kind: 'error', message: t('cloudIncomplete') })
+          return
+        }
+        host.notify({ kind: 'info', message: `${t(res.repaired ? 'cloudRepair' : res.already_exists ? 'cloudExists' : 'cloudDone')}: ${res.voice.title}` })
         closeAdd()
         setCloudInfo(null)
         setCloudId('')
         setCloudRights(false)
-        // An existing incomplete legacy folder cannot become a pending selection.
-        if (res.voice?.id && (!res.already_exists || res.voice.selectable === true
-          || voices.voices.some(v => v.id === res.voice.id && v.transcript))) setPendingVoice(res.voice.id)
+        // Successful imports (including restored or repaired voices) are staged,
+        // not activated until Apply.
+        setPendingVoice(res.voice.id)
         queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
         queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-status'] })
       } else {
@@ -997,8 +1011,9 @@ function VoiceDialog({ onClose }) {
                 onClick: () => setAddOpen(true), children: '＋ ' + t('cloneAdd') })
             ] }),
             !voicesQ.data?.ok && jsx('div', { children: t(voicesQ.isPending ? 'loading' : 'backendError') }),
-            jsxs('div', { ref: voiceListRef, className: 'llamacpp-tts-scroll rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '13rem', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
+            jsxs('div', { ref: voiceListRef, className: 'llamacpp-tts-scroll rounded-md border border-(--ui-stroke-secondary)', style: VOICE_LIST_STYLE, children: [
               jsxs('div', {
+                style: VOICE_ROW_STYLE,
                 className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                   (selected.mode === 'none' || pendingVoice === 'none') ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
                   pendingVoice === 'none' && 'ring-1 ring-(--ui-accent) ring-inset'),
@@ -1006,13 +1021,16 @@ function VoiceDialog({ onClose }) {
                 children: [
                   jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.mode === 'none' ? '●' : (pendingVoice === 'none' ? '◐' : '○') }),
                   !voiceLibraryStale && jsx('span', { 'aria-hidden': true, style: { width: 20, flexShrink: 0 } }),
-                  jsx('span', { className: 'min-w-0 flex-1 truncate', children: t('defaultVoice') })
+                  jsxs('div', { className: 'min-w-0 flex-1', children: [
+                    jsx('div', { className: 'truncate font-medium', children: t('defaultVoice') }),
+                    jsx('div', { className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)', children: t('defaultVoiceDescription') })
+                  ] })
                 ]
               }),
               ...sortedVoices.map((v, index) => jsxs('div', {
                 'data-voice-id': v.id,
-                style: !v.favorite && sortedVoices[index - 1]?.favorite
-                  ? { borderTop: '1px solid var(--ui-stroke-secondary)' } : undefined,
+                style: { ...VOICE_ROW_STYLE, ...(!v.favorite && sortedVoices[index - 1]?.favorite
+                  ? { borderTop: '1px solid var(--ui-stroke-secondary)' } : {}) },
                 className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                   (selected.id === v.id || pendingVoice === v.id) ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
                   pendingVoice === v.id && 'ring-1 ring-(--ui-accent) ring-inset'),
@@ -1262,7 +1280,7 @@ function VoiceDialog({ onClose }) {
                     title: sampleStale ? t('backendStaleTip') : undefined,
                     disabled: !isPreviewing('cloud-sample', cloudResult.id) && (sampleStale || !!playTarget || busyAdd),
                     onClick: () => isPreviewing('cloud-sample', cloudResult.id) ? stopPreview() : playCloudSample(cloudResult.id) })
-                ] }) : jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: t('noImportableSample') }),
+                ] }) : jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: t(cloudImportable ? 'cloudLocalAvailable' : 'noImportableSample') }),
                 jsx('div', { className: 'border-t border-(--ui-stroke-secondary) pt-2 text-xs text-(--ui-text-tertiary)', children: t('cloudRightsHint') }),
                 jsxs('label', { className: 'flex items-start gap-1.5 text-xs', children: [
                   jsx('input', {
@@ -1283,9 +1301,9 @@ function VoiceDialog({ onClose }) {
               disabled: busyAdd || !!playTarget || !cloneTitle.trim() || !cloneTranscript.trim() || !cloneFile?.size || cloneFile.size > 8 * 1024 * 1024,
               onClick: () => cloneM.mutate(), children: cloneM.isPending ? '…' : t('cloneCreate') })
               : jsx(Button, { kind: 'accent',
-                disabled: cloudBackendStale || busyAdd || !!playTarget || !cloudRights || !cloudSample,
+                disabled: cloudBackendStale || busyAdd || !!playTarget || !cloudRights || !cloudImportable,
                 onClick: () => {
-                  if (!cloudBackendStale && !busyAdd && !playTarget && cloudRights && cloudSample) {
+                  if (!cloudBackendStale && !busyAdd && !playTarget && cloudRights && cloudImportable) {
                     cloudImportM.mutate({ id: cloudResult.id, rightsAcknowledged: cloudRights })
                   }
                 }, children: cloudImportM.isPending ? t('cloudDownloading') : t('cloudDownload') })
@@ -1488,7 +1506,8 @@ export default {
       keepEditing: '繼續編輯',
       discardChanges: '捨棄變更',
       voicesRoots: '儲存位置',
-      defaultVoice: '預設聲音(無參考)',
+      defaultVoice: '預設聲音',
+      defaultVoiceDescription: '無參考音檔',
       defaultVoiceShort: '預設',
       preview: '試聽這個聲音',
       previewTest: '合成試聽 — 使用這個音色',
@@ -1554,7 +1573,10 @@ export default {
       cloudDownload: '匯入聲音',
       cloudDownloading: '匯入中…',
       cloudDone: '已匯入聲音',
-      cloudExists: '此 ID 已匯入 — 保留現有檔案',
+      cloudExists: '已匯入 — 重用本機音檔',
+      cloudRepair: '聲音已修復並匯入',
+      cloudLocalAvailable: '可重用本機參考音檔。',
+      cloudIncomplete: '本機聲音檔案不完整，尚未匯入。請更新後端後重試。',
       cloudHint: '僅匯入您有權使用的聲音。',
       cloudPolicy: '使用條款',
       cloudRightsHint: '公開試聽樣本不代表允許聲音複製或站外使用。請遵守平台條款及相關法律。',
@@ -1603,7 +1625,8 @@ export default {
         keepEditing: 'Keep editing',
         discardChanges: 'Discard changes',
         voicesRoots: 'Storage',
-        defaultVoice: 'Default voice (no reference)',
+        defaultVoice: 'Default voice',
+        defaultVoiceDescription: 'No reference',
         defaultVoiceShort: 'default',
         preview: 'Preview this voice',
         previewTest: 'Synthesize a preview with this voice',
@@ -1669,7 +1692,10 @@ export default {
         cloudDownload: 'Import voice',
         cloudDownloading: 'Importing…',
         cloudDone: 'Voice imported',
-        cloudExists: 'Already imported — existing files kept',
+        cloudExists: 'Voice imported — local files reused',
+        cloudRepair: 'Voice repaired and imported',
+        cloudLocalAvailable: 'Local reference available for import.',
+        cloudIncomplete: 'Existing voice is incomplete and was not imported. Update the backend and try again.',
         cloudHint: 'Only import voices you are authorized to use.',
         cloudPolicy: 'Usage policy',
         cloudRightsHint: 'Public samples do not imply permission for voice cloning or off-platform reuse. Follow platform terms and applicable laws.',

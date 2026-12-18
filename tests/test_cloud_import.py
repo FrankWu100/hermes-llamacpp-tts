@@ -38,30 +38,20 @@ class Router:
         return self._register("POST", path)
 
 
-class Common:
-    def __init__(self, root):
-        self.root = root
-
-    def _clone_root(self):
-        return self.root
-
-    def _restore_voice(self, vid):
-        pass
-
-    _preview_wav = staticmethod(tts_common._preview_wav)
-
-    def _select_voice(self, vid, *, check_only=False):
-        assert check_only
-        return {"ok": (Path(self.root) / vid / "reference.txt").is_file()}
-
-
 class PublicCloudImportTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
+        for mock in (patch.object(tts_common._impl(), "_home", return_value=self.root),
+                     patch.object(tts_common, "_llamacpp_cfg", return_value={"clone_root": str(self.root / "voices")})):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.home = self.root
+        self.root = self.root / "voices"
+        self.root.mkdir()
         router = Router()
-        tts_cloud.setup(router, Common(str(self.root)))
+        tts_cloud.setup(router, tts_common)
         self.lookup = router.routes["GET", "/cloud_model"]
         self.preview_sample = router.routes["GET", "/cloud_sample"]
         self.import_voice = router.routes["POST", "/cloud_import"]
@@ -164,20 +154,115 @@ class PublicCloudImportTests(unittest.TestCase):
             opener.assert_not_called()
         self.assertFalse((self.root / VOICE_ID).exists())
 
-    def test_existing_voice_is_not_overwritten(self):
+    def test_existing_voice_is_not_overwritten_and_removed_voice_restores(self):
         folder = self.root / VOICE_ID
         folder.mkdir()
-        original = folder / "reference.mp3"
-        original.write_bytes(b"original")
-        original_metadata = folder / "voice.json"
-        original_metadata.write_text('{"id":"original"}', encoding="utf-8")
+        (folder / "reference.mp3").write_bytes(b"ID3 original")
+        (folder / "reference.txt").write_text("Original transcript", encoding="utf-8")
+        (folder / "voice.json").write_text('{"title":"Original","custom_name":"Custom"}', encoding="utf-8")
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        self.assertTrue(tts_common._remove_voice({"id": VOICE_ID, "delete_files": False})["ok"])
+        self.assertEqual(tts_common._scan_voices(), [])
         with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
             result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
+        self.assertTrue(result["ok"], result)
         self.assertTrue(result["already_exists"])
-        self.assertFalse(result["voice"]["selectable"])
-        self.assertEqual(original.read_bytes(), b"original")
-        self.assertEqual(original_metadata.read_text(encoding="utf-8"), '{"id":"original"}')
+        self.assertTrue(result["voice"]["selectable"])
+        self.assertEqual(result["voice"]["title"], "Custom")
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
         self.assertEqual(self.urls, [MODEL_URL])
+        self.assertEqual(tts_common._scan_voices()[0]["id"], VOICE_ID)
+        self.assertEqual(tts_common._current_selection(), {"mode": "none"})
+
+    def test_legacy_folder_recovers_missing_metadata_without_downloading(self):
+        folder = self.root / VOICE_ID
+        folder.mkdir()
+        (folder / "reference.mp3").write_bytes(b"ID3 existing")
+        (folder / "reference.txt").write_text("舊文字", encoding="utf-8")
+        (folder / "model.json").write_text('{"legacy":true}', encoding="utf-8")
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        self.assertFalse(tts_common._scan_voices())
+        self.voice["samples"] = []
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
+            self.assertTrue(self.lookup(VOICE_ID)["voice"]["local_reference_available"])
+            result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["repaired"])
+        self.assertTrue(result["voice"]["selectable"])
+        self.assertEqual(self.urls, [MODEL_URL, MODEL_URL])
+        self.assertEqual({name: (folder / name).read_bytes() for name in before}, before)
+        self.assertEqual(tts_common._scan_voices()[0]["title"], "測試聲音")
+
+    def test_incomplete_existing_folder_downloads_matching_pair_and_preserves_old_files(self):
+        folder = self.root / VOICE_ID
+        folder.mkdir()
+        (folder / "reference.mp3").write_bytes(b"ID3 old")
+        (folder / "voice.json").write_text('{"title":"Original","custom_name":"My voice"}', encoding="utf-8")
+        (folder / "notes.txt").write_text("keep", encoding="utf-8")
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
+            result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True, "select": True})
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["repaired"])
+        self.assertTrue(result["voice"]["selectable"])
+        self.assertEqual(self.urls, [MODEL_URL, SAMPLE_URL])
+        self.assertEqual((folder / "reference.mp3").read_bytes(), SAMPLE_AUDIO)
+        self.assertEqual((folder / "reference.txt").read_text(encoding="utf-8"), "你好")
+        self.assertEqual(next(folder.glob(".fish-import-backup-*")).joinpath("reference.mp3").read_bytes(), b"ID3 old")
+        self.assertEqual((folder / "notes.txt").read_text(), "keep")
+        self.assertEqual(tts_common._current_selection()["title"], "My voice")
+
+    def test_empty_existing_folder_downloads_and_imports(self):
+        (self.root / VOICE_ID).mkdir()
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
+            result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["repaired"])
+        self.assertEqual(self.urls, [MODEL_URL, SAMPLE_URL])
+        self.assertEqual(tts_common._scan_voices()[0]["id"], VOICE_ID)
+
+    def test_failed_repair_leaves_existing_files_untouched(self):
+        folder = self.root / VOICE_ID
+        folder.mkdir()
+        old = folder / "reference.mp3"
+        old.write_bytes(b"ID3 old")
+        with patch.object(tts_cloud.urllib.request, "urlopen",
+                          side_effect=[io.BytesIO(json.dumps(self.voice).encode()), io.BytesIO(b"invalid")]):
+            result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["kind"], "download")
+        self.assertEqual(list(folder.iterdir()), [old])
+        self.assertEqual(old.read_bytes(), b"ID3 old")
+
+    def test_failed_publish_restores_original_files(self):
+        folder = self.root / VOICE_ID
+        folder.mkdir()
+        old = folder / "reference.mp3"
+        old.write_bytes(b"ID3 old")
+        rename = Path.rename
+        def fail_once(path, target):
+            if path.name == "reference.txt" and path.parent.name == "voice":
+                raise OSError("simulated write failure")
+            return rename(path, target)
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond), patch.object(Path, "rename", fail_once):
+            result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(list(folder.iterdir()), [old])
+        self.assertEqual(old.read_bytes(), b"ID3 old")
+
+    def test_repair_protects_linked_file(self):
+        folder = self.root / VOICE_ID
+        folder.mkdir()
+        original = self.home / "original.mp3"
+        original.write_bytes(b"ID3 original")
+        try:
+            (folder / "reference.mp3").symlink_to(original)
+        except OSError:
+            self.skipTest("Symlinks unavailable")
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
+            result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
+        self.assertFalse(result["ok"])
+        self.assertTrue((folder / "reference.mp3").is_symlink())
+        self.assertEqual(original.read_bytes(), b"ID3 original")
 
     def test_nonpublic_voice_is_not_lookupable_or_imported(self):
         self.voice["visibility"] = "private"
