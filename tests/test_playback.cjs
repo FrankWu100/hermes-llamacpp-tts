@@ -32,10 +32,10 @@ class AudioContext {
   createBufferSource() { return { connect() {}, start: () => { this.starts++ } } }
   close() { this.state = 'closed'; return Promise.resolve() }
 }
-const {previewVoice, playSample, stopPreview, $playTarget, $phase} = vm.runInNewContext(
+const {previewVoice, playSample, playCloudSample, playCloneSample, stopPreview, $playTarget, $phase} = vm.runInNewContext(
   source.slice(source.indexOf('const ID ='), source.indexOf('export default'))
-    + '\nCTX = {rest: rpc}; ({previewVoice, playSample, stopPreview, $playTarget, $phase})', {
-    atom, rpc, Audio, Blob, atob, window: {AudioContext},
+    + '\nCTX = {rest: rpc}; ({previewVoice, playSample, playCloudSample, playCloneSample, stopPreview, $playTarget, $phase})', {
+    atom, rpc, Audio, Blob, atob, btoa, window: {AudioContext},
     URL: {createObjectURL: () => 'blob:' + clips.length, revokeObjectURL: url => revoked.push(url)},
     host: {notify: m => messages.push(m)},
     setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, {fn, ms}); return id },
@@ -144,6 +144,26 @@ async function run() {
   stopPreview()
   assert.equal(clips[3].pauses, 1)
   assert.equal($playTarget.get(), null)
+  // Audition the exact pre-import sample, without a synthesis job or clone.
+  const cloud = playCloudSample('a'.repeat(32))
+  assert.equal(requests[0].url, '/cloud_sample?id=' + 'a'.repeat(32))
+  assert.equal($playTarget.get().source, 'cloud-sample')
+  assert.equal($phase.get(), 'loading')
+  await respond(wave)
+  await cloud
+  assert.equal($phase.get(), 'playing')
+  stopPreview()
+  const local = playCloneSample({name: 'sample.mp3', size: 2,
+    arrayBuffer: async () => Uint8Array.from([0, 1]).buffer})
+  await flush()
+  assert.equal(requests[0].url, '/clone_sample')
+  assert.equal(requests[0].options.body.audio_b64, 'AAE=')
+  assert.equal($playTarget.get().source, 'clone-sample')
+  stopPreview()
+  const clipCount = clips.length
+  await respond(wave)
+  await local
+  assert.equal(clips.length, clipCount)
   assert.equal(timers.size, 0)
   assert.equal(messages.filter(m => m.kind === 'error').length, 0)
   console.log('WAV, original reference, stream, fallback, cancellation and late-result isolation passed')

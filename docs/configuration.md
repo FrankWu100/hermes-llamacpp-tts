@@ -77,7 +77,9 @@ tts:
 
 The default directory is `<HERMES_HOME>/voices/llamacpp-tts/<voice_id>/`. Each voice contains one `reference.mp3` or `reference.wav`, a UTF-8 `reference.txt` transcript and `voice.json` metadata (title, description, tags, languages and source; optional `custom_name` and `custom_note` override the displayed title and description). Selection is stored by ID in `<HERMES_HOME>/plugin-data/llamacpp-tts/selected-voice.json`. Existing voice folders and selection files in this format are reused unchanged when updating.
 
-Select a voice (◐) and click **Play** below the list to preview it with your text. **Apply** saves it as the active voice (●). Click the pending row again to cancel the selection. The row Play and waveform buttons synthesize that voice or play its original clip.
+Select a voice (◐) and click **Play** in **Voice preview** to preview it with your text in Stream or WAV mode. **Apply** saves it as the active voice (●). Click the pending row again, or select the active row, to cancel the selection. The row Play and waveform buttons synthesize that voice or play its original clip. When the speech node is offline, the local voice library remains available for Fish models; synthesis is disabled until the node is online.
+
+The main dialog keeps connection, voices and preview visible. **Advanced settings** opens the synthesis parameters and copyable voice storage location. Closing with unapplied settings asks whether to discard them; adding, editing, favoriting and removing library voices are independent of Apply.
 
 Use the star next to a voice to favorite it. Favorites appear above other reference voices without changing the active selection; Default voice stays at the top. The gear opens voice settings. **Remove** opens a separate confirmation with two choices:
 
@@ -86,16 +88,16 @@ Use the star next to a voice to favorite it. Favorites appear above other refere
 
 Favorites and removed voice IDs are stored separately in `<HERMES_HOME>/plugin-data/llamacpp-tts/voice-library.json`. Re-importing an existing removed Fish voice restores it without overwriting its files. For a removed local clone, restore it manually by removing its ID from the `removed` array in this file while Hermes is stopped.
 
-Use **Add voice** to create a reference voice from your own audio and matching transcript.
+Use **Add voice** to open the separate add/import dialog. Choose **Clone from audio** to create a reference voice from your own audio and matching transcript. The sample button auditions the picked file before creation (local dashboard conversion to WAV if needed; no speech-node request and no library write). The dialog remembers the last-used method. Selecting after adding stages the new voice; click Apply in the main window to activate it.
 
 To import a public reference sample from Fish Audio, if you have the necessary permissions:
 
-1. Select **Browse voices** to open the [Fish Audio Voice Library](https://fish.audio/app/voice-library/).
+1. In **Add voice**, choose **Import from Fish Audio** and select **Browse voices** to open the [Fish Audio Voice Library](https://fish.audio/app/voice-library/).
 2. Paste a voice ID or voice page URL and select **Look up**.
-3. Confirm your rights and permissions, then select **Import voice**.
-4. Select the imported voice in the voice list and click **Apply**.
+3. Listen to the public reference sample if desired. Confirm your rights and permissions, then select **Import voice**.
+4. The imported voice is staged in the main dialog. Click **Apply** to make it active.
 
-The plugin fetches public metadata and downloads the existing preview sample from the returned media URL. Public lookup and import currently work without a Fish Audio API key; access may change. Existing local voice directories are never overwritten; re-importing a voice removed from the list restores its existing files.
+The plugin fetches public metadata and downloads the existing preview sample from the returned media URL. Public lookup, sample audition and import currently work without a Fish Audio API key; access may change. Audition and import use the first sample with audio and a transcript; sample downloads are limited to 8 MB. Existing local voice directories are never overwritten; re-importing a voice removed from the list restores its existing files.
 
 Imported voices record their source, the import time, and the user's rights acknowledgement in `voice.json`. The off-platform license is recorded as unknown; acknowledgement is not independent verification of permission.
 

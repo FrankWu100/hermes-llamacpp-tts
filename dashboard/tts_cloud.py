@@ -1,4 +1,4 @@
-"""Fish Audio cloud import routes: GET /cloud_model, POST /cloud_import.
+"""Fish Audio cloud import routes: GET /cloud_model, GET /cloud_sample, POST /cloud_import.
 
 Fetch public Fish Audio voice metadata anonymously, then download generated
 preview audio from the returned signed HTTPS URLs. Verify magic bytes and
@@ -20,6 +20,7 @@ import urllib.request
 
 _FISH_MODEL_URL = "https://api.fish.audio/model/{id}"
 _CLOUD_ID_RE = re.compile(r"^[a-f0-9]{32}$")
+_SAMPLE_MAX_BYTES = 8 * 1024 * 1024
 
 
 def _cloud_fetch_model(vid: str, timeout: float = 10.0) -> dict:
@@ -36,6 +37,42 @@ def _cloud_model_errors(exc: Exception) -> dict:
         return {"ok": False, "kind": "api", "message": f"api.fish.audio HTTP {exc.code}"}
     return {"ok": False, "kind": "network",
             "message": f"cannot reach api.fish.audio: {getattr(exc, 'reason', exc)}"}
+
+
+def _cloud_public_voice(vid: str):
+    """Return verified public TTS metadata or a domain error."""
+    try:
+        voice = _cloud_fetch_model(vid)
+    except Exception as exc:
+        return None, _cloud_model_errors(exc)
+    if not isinstance(voice, dict) or voice.get("_id") != vid or voice.get("type") != "tts":
+        return None, {"ok": False, "kind": "api", "message": "unexpected voice metadata"}
+    if voice.get("dmca_taken_down"):
+        return None, {"ok": False, "kind": "takedown", "message": "this voice has been taken down"}
+    if voice.get("visibility") != "public":
+        return None, {"ok": False, "kind": "access", "message": "only public voices are available"}
+    return voice, None
+
+
+def _cloud_reference_sample(voice: dict):
+    """Audition the same first usable reference that Import would save."""
+    return next((s for s in voice.get("samples") or []
+                 if s and s.get("audio") and str(s.get("text") or "").strip()), None)
+
+
+def _cloud_download_sample(sample: dict, timeout=12):
+    parsed = urllib.parse.urlparse(str(sample["audio"]))
+    ext = os.path.splitext(parsed.path)[1].lower()
+    if parsed.scheme != "https" or not parsed.hostname or ext not in (".wav", ".mp3"):
+        raise ValueError("unsupported sample URL")
+    req = urllib.request.Request(str(sample["audio"]))
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        blob = resp.read(_SAMPLE_MAX_BYTES + 1)
+    is_wav = blob[:4] == b"RIFF" and blob[8:12] == b"WAVE"
+    is_mp3 = blob[:3] == b"ID3" or (len(blob) >= 2 and blob[0] == 255 and blob[1] & 224 == 224)
+    if len(blob) > _SAMPLE_MAX_BYTES or not (is_wav if ext == ".wav" else is_mp3):
+        raise ValueError("unexpected sample size or format")
+    return blob, ext
 
 
 def _cloud_sanitize_voice(vid: str, voice: dict) -> dict:
@@ -80,17 +117,28 @@ def setup(router, C) -> None:
         vid = (id or "").strip().lower()
         if not _CLOUD_ID_RE.match(vid):
             return {"ok": False, "kind": "validation", "message": "id: 32 hex chars required"}
-        try:
-            voice = _cloud_fetch_model(vid)
-        except Exception as exc:
-            return _cloud_model_errors(exc)
-        if voice.get("_id") != vid or voice.get("type") != "tts":
-            return {"ok": False, "kind": "api", "message": "unexpected voice metadata"}
-        if voice.get("dmca_taken_down"):
-            return {"ok": False, "kind": "takedown", "message": "this voice has been taken down"}
-        if voice.get("visibility") != "public":
-            return {"ok": False, "kind": "access", "message": "only public voices can be imported"}
+        voice, error = _cloud_public_voice(vid)
+        if error:
+            return error
         return {"ok": True, "voice": _cloud_sanitize_voice(vid, voice)}
+
+    @router.get("/cloud_sample")
+    def get_cloud_sample(id: str) -> dict:
+        """Play the public sample without importing it or exposing signed media URLs."""
+        vid = (id or "").strip().lower()
+        if not _CLOUD_ID_RE.fullmatch(vid):
+            return {"ok": False, "kind": "validation", "message": "id: 32 hex chars required"}
+        voice, error = _cloud_public_voice(vid)
+        if error:
+            return error
+        sample = _cloud_reference_sample(voice)
+        if not sample:
+            return {"ok": False, "kind": "api", "message": "No audio sample with a transcript."}
+        try:
+            blob, _ = _cloud_download_sample(sample, timeout=8)
+            return C._preview_wav(blob)
+        except Exception:
+            return {"ok": False, "kind": "download", "message": "Could not download or decode sample."}
 
     @router.post("/cloud_import")
     def post_cloud_import(payload: dict) -> dict:
@@ -103,16 +151,9 @@ def setup(router, C) -> None:
             return {"ok": False, "kind": "rights",
                     "message": "Confirm that you have the necessary rights and permissions before importing."}
         select = bool(payload.get("select"))
-        try:
-            voice = _cloud_fetch_model(vid)
-        except Exception as exc:
-            return _cloud_model_errors(exc)
-        if voice.get("_id") != vid or voice.get("type") != "tts":
-            return {"ok": False, "kind": "api", "message": "unexpected voice metadata"}
-        if voice.get("dmca_taken_down"):
-            return {"ok": False, "kind": "takedown", "message": "this voice has been taken down"}
-        if voice.get("visibility") != "public":
-            return {"ok": False, "kind": "access", "message": "only public voices can be imported"}
+        voice, error = _cloud_public_voice(vid)
+        if error:
+            return error
 
         root = C._clone_root()
         vdir = os.path.join(root, vid)
@@ -124,29 +165,19 @@ def setup(router, C) -> None:
                 return {"ok": False, "kind": "write", "message": "Could not restore voice. Check the existing files."}
             return {"ok": True, "already_exists": True, "root": root,
                     "message": "already downloaded — existing files kept",
-                    "voice": {"id": vid, "title": title}}
+                    "voice": {"id": vid, "title": title,
+                              "selectable": C._select_voice(vid, check_only=True)["ok"]}}
         try:
             os.makedirs(vdir, exist_ok=False)
         except OSError as exc:
             return {"ok": False, "kind": "io", "message": f"cannot create {vdir}: {exc}"}
 
-        sample = next((s for s in voice.get("samples") or []
-                       if s and s.get("audio") and str(s.get("text") or "").strip()), None)
+        sample = _cloud_reference_sample(voice)
         if not sample:
             shutil.rmtree(vdir, ignore_errors=True)
             return {"ok": False, "kind": "api", "message": "No audio sample with a transcript."}
         try:
-            parsed = urllib.parse.urlparse(str(sample["audio"]))
-            ext = os.path.splitext(parsed.path)[1].lower()
-            if parsed.scheme != "https" or ext not in (".wav", ".mp3"):
-                raise ValueError("unsupported sample URL")
-            req = urllib.request.Request(str(sample["audio"]))
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                blob = resp.read()
-            is_wav = blob[:4] == b"RIFF" and blob[8:12] == b"WAVE"
-            is_mp3 = blob[:3] == b"ID3" or (len(blob) >= 2 and blob[0] == 255 and blob[1] & 224 == 224)
-            if not (is_wav if ext == ".wav" else is_mp3):
-                raise ValueError("unexpected sample format")
+            blob, ext = _cloud_download_sample(sample)
             ref_audio = os.path.join(vdir, "reference" + ext)
             ref_txt = os.path.join(vdir, "reference.txt")
             with open(ref_audio, "wb") as fh:

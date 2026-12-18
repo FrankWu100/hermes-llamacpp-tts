@@ -32,13 +32,14 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const ID = 'llamacpp-tts'
-const FRONTEND_REVISION = '0.3.9'
+const FRONTEND_REVISION = '0.3.10'
 const statusPath = '/status?frontend_revision=' + encodeURIComponent(FRONTEND_REVISION)
 
 /** Set in register(); components below close over it. */
 let CTX = null
 
 const $dialogOpen = atom(false)
+let requestDialogClose = null
 /** 'idle' | 'loading' | 'synth' | 'playing' — drives preview controls. */
 const $phase = atom('idle')
 const $playTarget = atom(null) // { source, voiceId } while a local preview is active
@@ -58,6 +59,7 @@ const RPC_TIMEOUT_MS = 35000
 const BACKEND_API_MIN = 6
 const VOICE_EDIT_API_MIN = 7
 const VOICE_LIBRARY_API_MIN = 9
+const ADD_SAMPLE_API_MIN = 10
 
 const FISH_VOICE_LIBRARY = 'https://fish.audio/app/voice-library/'
 const FISH_TERMS = 'https://fish.audio/terms/'
@@ -96,7 +98,7 @@ function beginPreview(source, voiceId) {
   const session = { stopAudio: null }
   currentPreview = session
   $playTarget.set({ source, voiceId })
-  $phase.set(source === 'sample' ? 'loading' : 'synth')
+  $phase.set(source === 'main' || source === 'row' ? 'synth' : 'loading')
   $elapsed.set(0)
   return session
 }
@@ -311,13 +313,13 @@ async function previewVoice(voiceId, text, stream, source = 'main') {
   }
 }
 
-/** Play the original reference clip without synthesis. */
-async function playSample(voiceId) {
-  const session = beginPreview('sample', voiceId)
+/** Shared lifecycle for reference auditions, never synthesize or persist a voice. */
+async function playReference(source, voiceId, request) {
+  const session = beginPreview(source, voiceId)
   if (!session) return
   let handedOff = false
   try {
-    const res = await withTimeout(CTX.rest(`/sample_voice?id=${encodeURIComponent(voiceId)}`), RPC_TIMEOUT_MS)
+    const res = await withTimeout(request(session), RPC_TIMEOUT_MS)
     if (!isCurrent(session)) return
     if (!res?.ok) { host.notify({ kind: 'error', message: res?.message || 'sample failed' }); return }
     $phase.set('playing')
@@ -330,6 +332,32 @@ async function playSample(voiceId) {
   }
 }
 
+function playSample(voiceId) {
+  return playReference('sample', voiceId, () => CTX.rest('/sample_voice?id=' + encodeURIComponent(voiceId)))
+}
+
+function playCloudSample(voiceId) {
+  return playReference('cloud-sample', voiceId, () => CTX.rest('/cloud_sample?id=' + encodeURIComponent(voiceId)))
+}
+
+async function encodeAudioFile(file) {
+  if (!file || !file.size || file.size > 8 * 1024 * 1024) throw new Error('Audio file is missing or exceeds 8MB')
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(bin)
+}
+
+function playCloneSample(file) {
+  return playReference('clone-sample', file.name, async session => {
+    const audio_b64 = await encodeAudioFile(file)
+    if (!isCurrent(session)) return null
+    return CTX.rest('/clone_sample', { method: 'POST', body: { audio_b64 } })
+  })
+}
+
 // ---------------------------------------------------------------- small ui bits
 
 function VoiceIcon({ name }) {
@@ -337,6 +365,10 @@ function VoiceIcon({ name }) {
     play: 'M8 5v14l11-7z',
     stop: 'M6 6h12v12H6z',
     waveform: 'M3 10v4M7 6v12M12 3v18M17 6v12M21 10v4',
+    refresh: 'M20 11a8 8 0 0 0-14-5L3 9m0-5v5h5M4 13a8 8 0 0 0 14 5l3-3m0 5v-5h-5',
+    chevronDown: 'm6 9 6 6 6-6',
+    chevronUp: 'm6 15 6-6 6 6',
+    copy: 'M9 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2zM15 4H5a2 2 0 0 0-2 2v10',
     settings: 'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.55V21a2 2 0 0 1-4 0v-.08A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.63 15 1.7 1.7 0 0 0 3.08 14H3a2 2 0 0 1 0-4h.08A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.63 1.7 1.7 0 0 0 10 3.08V3a2 2 0 0 1 4 0v.08A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 0 1 0 4h-.08A1.7 1.7 0 0 0 19.4 15z'
   }
   return jsx('svg', {
@@ -475,6 +507,37 @@ function FishLink({ url, t, children }) {
 
 // ---------------------------------------------------------------- settings dialog
 
+const ADD_METHOD_KEY = 'llamacpp-tts:add-method'
+let lastAddMethod = 'fish'
+function readAddMethod() {
+  try {
+    const value = window.localStorage.getItem(ADD_METHOD_KEY)
+    if (value === 'local' || value === 'fish') lastAddMethod = value
+  } catch { /* old host or storage unavailable: session fallback */ }
+  return lastAddMethod
+}
+function rememberAddMethod(method) {
+  lastAddMethod = method
+  try { window.localStorage.setItem(ADD_METHOD_KEY, method) } catch { /* session fallback */ }
+}
+
+async function copyVoiceStorage(roots, t) {
+  const text = roots.join('\n')
+  if (!text) return
+  try {
+    if (await CTX.os?.writeClipboard?.(text)) {
+      host.notify({ kind: 'info', message: t('storageCopied') })
+      return
+    }
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      host.notify({ kind: 'info', message: t('storageCopied') })
+      return
+    }
+  } catch { /* copy fallback */ }
+  host.notify({ kind: 'info', message: text })
+}
+
 function nodeKey(url) {
   return (url || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '')
 }
@@ -510,6 +573,8 @@ function VoiceDialog({ onClose }) {
   const [probeUrl, setProbeUrl] = useState(null)
   const [nodeDraft, setNodeDraft] = useState(null)
   const [paramsDraft, setParamsDraft] = useState(null)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [confirmClose, setConfirmClose] = useState(false)
 
   const statusQ = useQuery({
     queryKey: ['llamacpp-tts-status'],
@@ -540,9 +605,13 @@ function VoiceDialog({ onClose }) {
     || (options.length === 1 || !online ? options[0] : null)
   const ready = online && !!chosen
   const fish = ready && chosen.profile === 'fish'
+  // The local reference library is independent of the speech node.
+  // Keep the last known Fish library accessible while checking or offline;
+  // a known Basic model still omits reference controls.
+  const referenceLibrary = ((ready || chosen?.id === nd.model) ? chosen?.profile || settings?.profile : settings?.profile) === 'fish'
   const voicesQ = useQuery({
     queryKey: ['llamacpp-tts-voices'], queryFn: () => CTX.rest('/voices'),
-    enabled: fish, refetchInterval: 15000, refetchOnMount: "always"
+    enabled: referenceLibrary, refetchInterval: 15000, refetchOnMount: "always"
   })
   const voices = voicesQ.data?.ok ? voicesQ.data : { voices: [], selected: {} }
   const sortedVoices = [...voices.voices].sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite))
@@ -582,6 +651,7 @@ function VoiceDialog({ onClose }) {
       if (p.voice) {
         const r2 = await CTX.rest('/selected', { method: 'POST', body: { id: p.voice } })
         if (!r2 || !r2.ok) return r2
+        return { ...res, selected: r2.selected }
       }
       return res
     },
@@ -590,7 +660,9 @@ function VoiceDialog({ onClose }) {
         // Follow active settings again once the save is reflected in the status query.
         const saved = res.settings
         if (saved) queryClient.setQueryData?.(['llamacpp-tts-status'], old =>
-          old ? { ...old, settings: saved } : old)
+          old ? { ...old, settings: saved, ...(res.selected ? {selected: res.selected} : {}) } : old)
+        if (res.selected) queryClient.setQueryData?.(['llamacpp-tts-voices'], old =>
+          old?.ok ? { ...old, selected: res.selected } : old)
         setNodeDraft(null)
         setParamsDraft(null)
         setProbeUrl(null)
@@ -666,7 +738,22 @@ function VoiceDialog({ onClose }) {
   })
 
   const cloneFileRef = useRef(null)
-  const [cloneOpen, setCloneOpen] = useState(false)
+  const [addOpen, setAddOpen] = useState(false)
+  const [addMethod, setAddMethod] = useState(readAddMethod())
+  const stopAddPreview = () => {
+    const target = $playTarget.get?.() || playTarget
+    if (target?.source === 'cloud-sample' || target?.source === 'clone-sample') stopPreview()
+  }
+  const closeAdd = () => {
+    stopAddPreview()
+    setCloudRights(false)
+    setAddOpen(false)
+  }
+  const changeAddMethod = method => {
+    stopAddPreview()
+    setAddMethod(method)
+    rememberAddMethod(method)
+  }
   const [cloneTitle, setCloneTitle] = useState('')
   const [cloneTranscript, setCloneTranscript] = useState('')
   const [cloneDesc, setCloneDesc] = useState('')
@@ -677,28 +764,23 @@ function VoiceDialog({ onClose }) {
     mutationFn: async () => {
       if (!cloneFile) throw new Error(t('cloneNeedFile'))
       if (cloneFile.size > 8 * 1024 * 1024) throw new Error(t('cloneFileTooLarge'))
-      const buf = new Uint8Array(await cloneFile.arrayBuffer())
-      let bin = ''
-      const CHUNK = 0x8000
-      for (let i = 0; i < buf.length; i += CHUNK) {
-        bin += String.fromCharCode.apply(null, buf.subarray(i, i + CHUNK))
-      }
+      const encoded = await encodeAudioFile(cloneFile)
       return CTX.rest('/clone', {
         method: 'POST',
         body: {
           title: cloneTitle.trim(),
           transcript: cloneTranscript.trim(),
           description: cloneDesc.trim(),
-          audio_b64: btoa(bin),
-          select: cloneSelectAfter
+          audio_b64: encoded,
+          select: false
         }
       })
     },
     onSuccess: (res) => {
       if (res && res.ok) {
         host.notify({ kind: 'info', message: `${t('cloneDone')}: ${res.voice.title} (${res.duration_s}s)` })
-        setCloneOpen(false)
-        setPendingVoice(undefined)  // a select-after clone changed the committed selection
+        closeAdd()
+        if (cloneSelectAfter && res.voice?.id) setPendingVoice(res.voice.id)
         setCloneTitle(''); setCloneTranscript(''); setCloneDesc(''); setCloneFile(null)
         if (cloneFileRef.current) cloneFileRef.current.value = ''
         queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
@@ -716,6 +798,7 @@ function VoiceDialog({ onClose }) {
   const parsedCloudId = parseFishVoiceId(cloudId)
   // Never show an earlier lookup or reuse its acknowledgement for another ID.
   const cloudResult = cloudInfo?.id === parsedCloudId ? cloudInfo : null
+  const cloudSample = (cloudResult?.samples || []).find(s => s.audio_available && String(s.text || '').trim())
 
   const cloudM = useMutation({
     mutationFn: async (id) => {
@@ -744,8 +827,13 @@ function VoiceDialog({ onClose }) {
     onSuccess: (res) => {
       if (res && res.ok) {
         host.notify({ kind: 'info', message: res.already_exists ? t('cloudExists') : `${t('cloudDone')}: ${res.voice.title}` })
+        closeAdd()
         setCloudInfo(null)
+        setCloudId('')
         setCloudRights(false)
+        // An existing incomplete legacy folder cannot become a pending selection.
+        if (res.voice?.id && (!res.already_exists || res.voice.selectable === true
+          || voices.voices.some(v => v.id === res.voice.id && v.transcript))) setPendingVoice(res.voice.id)
         queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-voices'] })
         queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-status'] })
       } else {
@@ -761,10 +849,32 @@ function VoiceDialog({ onClose }) {
     queryClient.invalidateQueries({ queryKey: ['llamacpp-tts-models'] })
   }
 
+  const backendApi = Number((status || {}).api || 0)
+  const pd = paramsDraft || settings || {}
+  const nodeDirty = !!settings && (!active || ready && chosen.id !== settings.model
+    || !!nodeDraft?.model && nodeDraft.model !== settings.model)
+  const settingsDirty = !!settings && (nodeDirty || pd.chunk_chars !== settings.chunk_chars
+    || (referenceLibrary && (pd.n_predict !== settings.n_predict || pd.seed !== settings.seed)))
+  const selected = (active && settings?.profile === 'fish' ? status?.selected : voices.selected) || {}
+  const currentVoice = selected.mode === 'voice' ? selected.id : 'none'
+  const voiceDirty = referenceLibrary && pendingVoice !== undefined && pendingVoice !== currentVoice
+  const dirty = settingsDirty || voiceDirty
+  const chooseVoice = id => setPendingVoice(id === currentVoice || id === pendingVoice ? undefined : id)
+  const busyAdd = cloneM.isPending || cloudM.isPending || cloudImportM.isPending
+  const requestClose = () => {
+    if ((voiceEdit && voices.voices.some(v => v.id === voiceEdit.id) && backendApi >= VOICE_EDIT_API_MIN) || addOpen || confirmClose || applyAllM.isPending) return
+    if (dirty) setConfirmClose(true)
+    else onClose?.()
+  }
+  useEffect(() => {
+    requestDialogClose = requestClose
+    return () => { if (requestDialogClose === requestClose) requestDialogClose = null }
+  }, [dirty, voiceEdit, voiceOrder, backendApi, addOpen, confirmClose, applyAllM.isPending, onClose])
+
   if (statusQ.isPending) {
     return jsx(Dialog, {
       open: true,
-      onOpenChange: (open) => { if (!open) onClose() },
+      onOpenChange: (open) => { if (!open) requestClose() },
       children: jsxs(DialogContent, { children: [
         jsx(DialogHeader, { children: jsx(DialogTitle, { children: t('dialogTitle') }) }),
         jsx('div', { className: 'p-3 text-xs text-(--ui-text-tertiary)', children: t('loading') })
@@ -774,7 +884,7 @@ function VoiceDialog({ onClose }) {
   if (!settings) {
     return jsx(Dialog, {
       open: true,
-      onOpenChange: (open) => { if (!open) onClose() },
+      onOpenChange: (open) => { if (!open) requestClose() },
       children: jsxs(DialogContent, { children: [
         jsx(DialogHeader, { children: jsx(DialogTitle, { children: t('dialogTitle') }) }),
         jsxs('div', { className: 'flex flex-col gap-2 p-3 text-xs', children: [
@@ -787,7 +897,6 @@ function VoiceDialog({ onClose }) {
 
   // API contract gates features; a different loaded revision is diagnostic
   // only. Hermes owns hot-remount/restart, not the plugin.
-  const backendApi = Number((status || {}).api || 0)
   const backendStale = backendApi < BACKEND_API_MIN
   const backendRevision = status?.runtime?.revision || null
   const revisionMismatch = !!status && !statusQ.isError && backendRevision !== FRONTEND_REVISION
@@ -798,21 +907,20 @@ function VoiceDialog({ onClose }) {
   const voiceLibraryStale = backendApi < VOICE_LIBRARY_API_MIN
   const editRow = voiceEdit && voices.voices.find(v => v.id === voiceEdit.id)
   const editPatch = editRow ? Object.fromEntries(['custom_name', 'custom_note'].filter(k => voiceEdit[k].trim() !== voiceEdit.initial[k]).map(k => [k, voiceEdit[k].trim()])) : {}
-  const selected = (active && settings.profile === 'fish' ? status.selected : voices.selected) || {}
-  const pd = paramsDraft || settings
-  const nodeDirty = !active || chosen?.id !== settings.model
-  const settingsDirty = nodeDirty || pd.chunk_chars !== settings.chunk_chars
-    || (fish && (pd.n_predict !== settings.n_predict || pd.seed !== settings.seed))
+  const sampleStale = backendApi < ADD_SAMPLE_API_MIN
+  const previewVoiceTitle = referenceLibrary ? (pendingVoice === 'none' ? t('defaultVoiceShort')
+    : pendingVoice ? voices.voices.find(v => v.id === pendingVoice)?.title || pendingVoice
+      : selected.title || t('defaultVoiceShort')) : null
   const unchecked = !active && !probing
   const stateKey = unchecked ? 'unchecked' : checking ? 'checking' : online ? 'statusOnline' : 'statusOffline'
   const hint = unchecked ? 'refreshHint' : checking ? 'checking'
     : !online ? (options.length ? 'cachedHint' : 'offlineHint')
     : !chosen ? (options.length ? 'chooseModel' : 'noModels')
-    : nodeDirty ? 'applyFirst' : fish ? 'modelHint' : 'basicHint'
+    : nodeDirty ? 'applyFirst' : fish ? null : 'basicHint'
 
   return jsx(Dialog, {
     open: true,
-    onOpenChange: (open) => { if (!open && !editRow) onClose() },
+    onOpenChange: (open) => { if (!open) requestClose() },
     children: jsxs(DialogContent, { style: { maxWidth: 560 }, children: [
       jsx(DialogHeader, { children: jsxs(DialogTitle, { children: [
         jsx('span', { children: t('dialogTitle') }),
@@ -836,27 +944,23 @@ function VoiceDialog({ onClose }) {
         jsxs('div', { className: 'flex flex-col gap-1.5', children: [
           jsx(SectionTitle, { children: t('connectionHeading') }),
           jsxs('div', { className: 'flex items-center gap-1.5', children: [
-            jsx(TextInput, {
+            jsx('div', { className: 'flex min-w-0', style: { flex: '2 1 0' }, children: jsx(TextInput, {
               value: nd.base_url,
               placeholder: 'http://127.0.0.1:9932',
               disabled: applyAllM.isPending,
               onChange: (v) => {
                 setNodeDraft({ base_url: v, model: '' })
                 setProbeUrl(null)
-                setPendingVoice(undefined)
-                setCloudInfo(null)
-                setCloudRights(false)
               }
-            }),
-            jsx(Button, {
-              title: t('refreshTip'),
-              disabled: !base || checking || applyAllM.isPending,
+            }) }),
+            VoiceAction({
+              icon: 'refresh', label: t('refresh'), title: t('refreshTip'),
+              disabled: !base || checking || (active && statusQ.isFetching) || applyAllM.isPending,
               onClick: () => {
                 if (active) statusQ.refetch()
                 else if (probing) modelsQ.refetch()
                 else setProbeUrl(base)
-              },
-              children: checking || (active && statusQ.isFetching) ? '…' : t('refresh')
+              }
             }),
             // Native select styled exactly like TextInput: the SDK SelectTrigger
             // carries its own (taller) sizing classes that can't be reliably
@@ -865,11 +969,9 @@ function VoiceDialog({ onClose }) {
               value: chosen?.id || '',
               disabled: !online || !options.length || applyAllM.isPending,
               'aria-label': t('modelLabel'),
+              style: { flex: '3 1 0' },
               onChange: (e) => {
                 setNodeDraft({ ...nd, model: e.target.value })
-                setPendingVoice(undefined)
-                setCloudInfo(null)
-                setCloudRights(false)
               },
               className: 'min-w-0 flex-1 rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)',
               children: [
@@ -879,20 +981,24 @@ function VoiceDialog({ onClose }) {
               ]
             })
           ] }),
-          jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t(hint) })
+          hint && jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t(hint) })
         ] }),
 
         // ---- voices
-        ready && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
-          fish && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
-            jsx(SectionTitle, { children: t('voicesHeading') }),
+        jsxs('div', { className: 'flex flex-col gap-3', children: [
+          referenceLibrary && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+            jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+              jsx(SectionTitle, { children: t('voicesHeading') }),
+              jsx(Button, { label: t('cloneAdd'), disabled: addOpen || !!editRow || applyAllM.isPending,
+                onClick: () => setAddOpen(true), children: '＋ ' + t('cloneAdd') })
+            ] }),
             !voicesQ.data?.ok && jsx('div', { children: t(voicesQ.isPending ? 'loading' : 'backendError') }),
-            jsxs('div', { ref: voiceListRef, className: 'llamacpp-tts-scroll rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '11rem', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
+            jsxs('div', { ref: voiceListRef, className: 'llamacpp-tts-scroll rounded-md border border-(--ui-stroke-secondary)', style: { maxHeight: '13rem', overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent' }, children: [
               jsxs('div', {
                 className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                   (selected.mode === 'none' || pendingVoice === 'none') ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
                   pendingVoice === 'none' && 'ring-1 ring-(--ui-accent) ring-inset'),
-                onClick: () => setPendingVoice(pendingVoice === 'none' ? undefined : 'none'),
+                onClick: () => chooseVoice('none'),
                 children: [
                   jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.mode === 'none' ? '●' : (pendingVoice === 'none' ? '◐' : '○') }),
                   !voiceLibraryStale && jsx('span', { 'aria-hidden': true, style: { width: 20, flexShrink: 0 } }),
@@ -906,7 +1012,7 @@ function VoiceDialog({ onClose }) {
                 className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                   (selected.id === v.id || pendingVoice === v.id) ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
                   pendingVoice === v.id && 'ring-1 ring-(--ui-accent) ring-inset'),
-                onClick: () => setPendingVoice(pendingVoice === v.id ? undefined : v.id),
+                onClick: () => chooseVoice(v.id),
                 children: [
                   jsx('span', { className: 'w-3 text-center text-(--ui-accent)', children: selected.id === v.id ? '●' : (pendingVoice === v.id ? '◐' : '○') }),
                   !voiceLibraryStale && FavoriteAction({
@@ -928,7 +1034,7 @@ function VoiceDialog({ onClose }) {
                       label: isPreviewing('row', v.id) ? t('stopPreview') : t('previewTest'),
                       accent: true,
                       disabled: !isPreviewing('row', v.id)
-                        && (nodeDirty || applyAllM.isPending || !!playTarget),
+                        && (!ready || nodeDirty || applyAllM.isPending || !!playTarget),
                       onClick: () => isPreviewing('row', v.id)
                         ? stopPreview() : previewVoice(v.id, previewText, streamOn && !backendStale, 'row')
                     }),
@@ -959,202 +1065,240 @@ function VoiceDialog({ onClose }) {
             voiceEditStale && !backendStale ? jsx('div', {
               className: 'text-xs text-(--ui-text-tertiary)', children: t('voiceEditReload')
             }) : null,
-            jsx('div', {
-              className: 'truncate text-[0.625rem] text-(--ui-text-quaternary)',
-              title: (voices.roots || []).join('\n'),
-              children: `${t('voicesRoots')}: ${(voices.roots || []).join(', ') || '—'}`
-            }),
           ] }),
-          jsxs('div', { className: 'flex items-center gap-1.5', children: [
-            jsx(TextInput, {
-              value: previewText,
-              placeholder: t('previewTextPlaceholder'),
-              onChange: setPreviewText
-            }),
-            // Small mode option (the user's mental model: "an option to
-            // pick"): 串流 = play while generating, WAV = full clip first.
-            // This is a SELECTOR, not an action — ▶ Play starts the audio.
-            jsx('select', {
-              value: (fish && streamOn && !backendStale) ? 'stream' : 'wav',
-              title: !fish ? t('basicHint') : backendStale ? t('streamStaleTip') : t('streamTip'),
-              disabled: !fish || backendStale,
-              'aria-label': t('streamToggle'),
-              onChange: (e) => setStreamOn(e.target.value === 'stream'),
-              className: 'rounded-md border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-1 text-xs outline-none focus:border-(--ui-accent) disabled:cursor-not-allowed disabled:opacity-50',
-              children: [
-                jsx('option', { value: 'stream', children: t('streamOptStream') }),
-                jsx('option', { value: 'wav', children: 'WAV' })
-              ]
-            }),
-            jsx(Button, {
-              kind: 'accent',
-              label: playTarget ? t('stopPreview') : t('previewButton'),
-              title: playTarget ? t('stopPreview') : t('previewButton'),
-              disabled: !playTarget && (nodeDirty || applyAllM.isPending),
-              onClick: () => playTarget ? stopPreview()
-                : previewVoice(fish ? pendingVoice ?? null : null, previewText, fish && streamOn && !backendStale),
-              children: jsxs('span', {
-                className: 'inline-flex items-center gap-1 whitespace-nowrap',
-                children: [
-                  jsx(VoiceIcon, { name: playTarget ? 'stop' : 'play' }),
-                  jsx('span', { children: playTarget
-                    ? t('stopPreview') + (phase === 'synth' ? ' ' + elapsed + 's' : '')
-                    : t('previewButton') })
-                ]
-              })
-            })
-          ] })
-        ] }),
-
-        // ---- clone: add a new reference voice from a user clip
-        fish && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
-          jsxs('div', { className: 'flex items-center justify-between', children: [
-            jsx(SectionTitle, { children: t('cloneHeading') }),
-            jsx(Button, {
-              onClick: () => setCloneOpen(!cloneOpen),
-              children: cloneOpen ? t('cloneCancel') : '＋ ' + t('cloneAdd')
-            })
-          ] }),
-          cloneOpen ? jsxs('div', { className: 'flex flex-col gap-1.5 rounded-md border border-(--ui-stroke-secondary) p-2', children: [
-            jsxs('div', { className: 'flex items-center gap-1.5', children: [
-              jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('cloneTitle') }),
-              jsx(TextInput, { value: cloneTitle, onChange: setCloneTitle, placeholder: t('cloneTitlePlaceholder') })
-            ] }),
-            jsxs('div', { className: 'flex items-center gap-1.5', children: [
-              jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('cloneFileLabel') }),
-              jsx('input', {
-                type: 'file', accept: 'audio/*,.mp3,.wav,.ogg,.webm,.flac,.m4a', hidden: true,
-                ref: cloneFileRef,
-                onChange: (e) => setCloneFile((e.target.files && e.target.files[0]) || null)
-              }),
-              jsx(Button, { onClick: () => { if (cloneFileRef.current) cloneFileRef.current.click() }, children: t('clonePickFile') }),
-              jsx('span', {
-                className: 'min-w-0 flex-1 truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                children: cloneFile ? `${cloneFile.name} (${(cloneFile.size / 1024).toFixed(0)} KB)` : t('cloneNoFile')
-              })
+          jsxs('div', { className: 'flex flex-col gap-1.5', children: [
+            jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+              jsx(SectionTitle, { children: t('previewHeading') }),
+              previewVoiceTitle && jsx('span', { className: 'truncate text-xs text-(--ui-text-tertiary)',
+                title: previewVoiceTitle, children: previewVoiceTitle })
             ] }),
             jsx('textarea', {
-              value: cloneTranscript,
-              rows: 2,
-              placeholder: t('cloneTranscriptPlaceholder'),
-              onChange: (e) => setCloneTranscript(e.target.value),
-              className: 'min-w-0 flex-1 resize-none rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
+              value: previewText, rows: 2, placeholder: t('previewTextPlaceholder'),
+              onChange: e => setPreviewText(e.target.value),
+              className: 'min-w-0 w-full resize-none rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
             }),
-            jsx(TextInput, { value: cloneDesc, onChange: setCloneDesc, placeholder: t('cloneDescPlaceholder') }),
-            jsxs('label', { className: 'flex items-center gap-1.5 text-xs text-(--ui-text-tertiary)', children: [
-              jsx('input', { type: 'checkbox', checked: cloneSelectAfter, onChange: (e) => setCloneSelectAfter(e.target.checked) }),
-              jsx('span', { children: t('cloneSelectAfter') })
-            ] }),
-            jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t('cloneHint') }),
-            jsx('div', { className: 'flex justify-end', children: jsx(Button, {
-              kind: 'accent',
-              disabled: cloneM.isPending,
-              onClick: () => cloneM.mutate(),
-              children: cloneM.isPending ? '…' : t('cloneCreate')
-            }) })
-          ] }) : null
-        ] }),
-
-        // ---- cloud: import a reference voice from Fish Audio
-        fish && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
-          jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
-            jsx(SectionTitle, { children: t('cloudHeading') }),
-            jsx(FishLink, { url: FISH_VOICE_LIBRARY, t, children: t('cloudBrowse') + ' ↗' })
-          ] }),
-          jsxs('div', { className: 'flex items-center gap-1.5', children: [
-            jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('cloudIdLabel') }),
-            jsx(TextInput, {
-              value: cloudId,
-              placeholder: t('cloudIdPlaceholder'),
-              disabled: cloudM.isPending || cloudImportM.isPending,
-              onChange: (v) => { setCloudId(v); setCloudInfo(null); setCloudRights(false) }
-            }),
-            jsx(Button, {
-              disabled: cloudM.isPending || cloudImportM.isPending,
-              onClick: () => {
-                setCloudRights(false)
-                setCloudInfo(null)
-                cloudM.mutate(parsedCloudId)
-              },
-              children: cloudM.isPending ? '…' : t('cloudFetch')
-            })
-          ] }),
-          jsxs('div', { className: 'text-xs text-(--ui-text-tertiary)', children: [
-            t('cloudHint'), ' ',
-            jsx(FishLink, { url: FISH_TERMS, t, children: t('cloudPolicy') + ' ↗' })
-          ] }),
-          cloudBackendStale ? jsx('div', {
-            className: 'text-xs text-(--ui-text-tertiary)',
-            children: t('cloudBackendStale')
-          }) : null,
-          cloudResult ? jsxs('div', { className: 'flex flex-col gap-2 rounded-md border border-(--ui-stroke-secondary) p-2', children: [
-            jsxs('div', { className: 'text-xs font-medium', children: [
-              cloudResult.title,
-              cloudResult.author ? ` — ${cloudResult.author}` : ''
-            ] }),
-            jsx('div', {
-              className: 'text-[0.625rem] text-(--ui-text-tertiary)',
-              children: `${(cloudResult.samples || []).filter((s) => s.audio_available).length} ${t('cloudSamples')}`
-            }),
-            (cloudResult.samples || [])[0]?.text ? jsx('div', {
-              className: 'line-clamp-2 text-[0.625rem] text-(--ui-text-quaternary)',
-              children: cloudResult.samples[0].text
-            }) : null,
-            jsx('div', { className: 'border-t border-(--ui-stroke-secondary) pt-2 text-xs text-(--ui-text-tertiary)', children: t('cloudRightsHint') }),
-            jsxs('label', { className: 'flex items-start gap-1.5 text-xs', children: [
-              jsx('input', {
-                type: 'checkbox',
-                className: 'mt-0.5 shrink-0',
-                checked: cloudRights,
-                disabled: cloudBackendStale || cloudImportM.isPending || cloudM.isPending,
-                onChange: (e) => setCloudRights(e.target.checked)
+            jsxs('div', { className: 'flex items-center justify-end gap-1.5', children: [
+              // Small mode option (the user's mental model: "an option to
+              // pick"): 串流 = play while generating, WAV = full clip first.
+              // This is a SELECTOR, not an action — ▶ Play starts the audio.
+              jsx('select', {
+                value: (fish && streamOn && !backendStale) ? 'stream' : 'wav',
+                title: !fish ? t('basicHint') : backendStale ? t('streamStaleTip') : t('streamTip'),
+                disabled: !fish || backendStale || !ready,
+                'aria-label': t('streamToggle'),
+                onChange: (e) => setStreamOn(e.target.value === 'stream'),
+                className: 'rounded-md border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-1 text-xs outline-none focus:border-(--ui-accent) disabled:cursor-not-allowed disabled:opacity-50',
+                children: [
+                  jsx('option', { value: 'stream', children: t('streamOptStream') }),
+                  jsx('option', { value: 'wav', children: 'WAV' })
+                ]
               }),
-              jsx('span', { children: t('cloudRightsConfirm') })
-            ] }),
-            jsx('div', { className: 'flex justify-end', children: jsx(Button, {
-              kind: 'accent',
-              disabled: cloudBackendStale || cloudM.isPending || cloudImportM.isPending || !cloudRights
-                || !(cloudResult.samples || []).some((s) => s.audio_available),
-              onClick: () => {
-                if (!cloudBackendStale && cloudRights && !cloudM.isPending && !cloudImportM.isPending
-                  && (cloudResult.samples || []).some((s) => s.audio_available)) {
-                  cloudImportM.mutate({ id: cloudResult.id, rightsAcknowledged: cloudRights })
-                }
-              },
-              children: cloudImportM.isPending ? t('cloudDownloading') : t('cloudDownload')
-            }) })
-          ] }) : null
+              jsx(Button, {
+                kind: 'accent',
+                label: playTarget ? t('stopPreview') : t('previewButton'),
+                title: playTarget ? t('stopPreview') : t('previewButton'),
+                disabled: !playTarget && (!ready || nodeDirty || applyAllM.isPending),
+                onClick: () => playTarget ? stopPreview()
+                  : previewVoice(fish ? pendingVoice ?? null : null, previewText, fish && streamOn && !backendStale),
+                children: jsxs('span', {
+                  className: 'inline-flex items-center gap-1 whitespace-nowrap',
+                  children: [
+                    jsx(VoiceIcon, { name: playTarget ? 'stop' : 'play' }),
+                    jsx('span', { children: playTarget
+                      ? t('stopPreview') + (phase === 'synth' ? ' ' + elapsed + 's' : '')
+                      : t('previewButton') })
+                  ]
+                })
+              })
+            ] })
+          ] })
         ] }),
 
         // ---- synthesis parameters
-        ready && jsxs('div', { className: 'flex flex-col gap-1.5', children: [
-          jsx(SectionTitle, { children: t('settingsHeading') }),
-          fish && jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
-            jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: `n_predict · ${pd.n_predict}` }),
-            jsx('input', {
-              type: 'range', min: 512, max: 3072, step: 64, value: pd.n_predict,
-              style: { accentColor: 'var(--ui-accent)' }, className: 'w-full',
-              onChange: (e) => setParamsDraft({ ...pd, n_predict: Number(e.target.value) })
-            })
-          ] }),
-          jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
-            jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: `${t('chunkChars')} · ${pd.chunk_chars}` }),
-            jsx('input', {
-              type: 'range', min: 40, max: 500, step: 10, value: pd.chunk_chars,
-              style: { accentColor: 'var(--ui-accent)' }, className: 'w-full',
-              onChange: (e) => setParamsDraft({ ...pd, chunk_chars: Number(e.target.value) })
-            })
-          ] }),
-          fish && jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
-            jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: t('seed') }),
-            jsx('input', {
-              type: 'number', min: 0, max: 4294967295, value: pd.seed,
-              onChange: (e) => setParamsDraft({ ...pd, seed: Number(e.target.value) }),
-              className: 'w-28 rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-0.5 text-xs outline-none focus:border-(--ui-accent)'
-            })
+        jsxs('div', { className: 'flex flex-col gap-2 border-t border-(--ui-stroke-secondary) pt-2', children: [
+          jsxs('button', { type: 'button', 'aria-expanded': advancedOpen, 'aria-label': t('advancedHeading'),
+            className: 'flex w-full items-center justify-between gap-2 text-xs text-(--ui-text-secondary)',
+            onClick: () => setAdvancedOpen(!advancedOpen),
+            children: [jsx('span', { children: t('advancedHeading') }), jsx(VoiceIcon, { name: advancedOpen ? 'chevronUp' : 'chevronDown' })] }),
+          advancedOpen && jsxs('div', { className: 'flex flex-col gap-2', children: [
+            referenceLibrary && jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
+              jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: `n_predict · ${pd.n_predict}` }),
+              jsx('input', {
+                type: 'range', disabled: !ready || applyAllM.isPending, min: 512, max: 3072, step: 64, value: pd.n_predict,
+                style: { accentColor: 'var(--ui-accent)' }, className: 'w-full',
+                onChange: (e) => setParamsDraft({ ...pd, n_predict: Number(e.target.value) })
+              })
+            ] }),
+            jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
+              jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: `${t('chunkChars')} · ${pd.chunk_chars}` }),
+              jsx('input', {
+                type: 'range', disabled: !ready || applyAllM.isPending, min: 40, max: 500, step: 10, value: pd.chunk_chars,
+                style: { accentColor: 'var(--ui-accent)' }, className: 'w-full',
+                onChange: (e) => setParamsDraft({ ...pd, chunk_chars: Number(e.target.value) })
+              })
+            ] }),
+            referenceLibrary && jsxs('div', { className: 'flex items-center justify-between gap-2 text-xs', children: [
+              jsx('span', { className: 'shrink-0 text-(--ui-text-tertiary)', children: t('seed') }),
+              jsx('input', {
+                type: 'number', disabled: !ready || applyAllM.isPending, min: 0, max: 4294967295, value: pd.seed,
+                onChange: (e) => setParamsDraft({ ...pd, seed: Number(e.target.value) }),
+                className: 'w-28 rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-0.5 text-xs outline-none focus:border-(--ui-accent)'
+              })
+            ] }),
+            referenceLibrary && jsxs('div', { className: 'border-t border-(--ui-stroke-secondary) pt-2 flex flex-col gap-1', children: [
+              jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+                jsx(SectionTitle, { children: t('voicesRoots') }),
+                VoiceAction({ icon: 'copy', label: t('copyStorage'), disabled: !voices.roots?.length,
+                  onClick: () => copyVoiceStorage(voices.roots || [], t) })
+              ] }),
+              jsx('div', { className: 'break-all text-[0.625rem] text-(--ui-text-tertiary)',
+                children: (voices.roots || []).join(' · ') || '—' })
+            ] })
           ] })
         ] })
       ] }),
+
+      // Add/Import is a separate host Dialog; the main window never grows.
+      addOpen ? jsx(Dialog, {
+        open: true,
+        onOpenChange: open => { if (!open && !busyAdd) closeAdd() },
+        children: jsxs(DialogContent, { style: { maxWidth: 440 }, children: [
+          jsx(DialogHeader, { children: jsx(DialogTitle, { children: t('cloneAdd') }) }),
+          jsxs('div', { className: 'flex flex-col gap-3', style: { maxHeight: '65vh', overflowY: 'auto' }, children: [
+            jsxs('div', { className: 'flex items-center gap-1 rounded-md border border-(--ui-stroke-secondary) p-1', role: 'group', children:
+              ['local', 'fish'].map(method => jsx('button', { type: 'button', 'aria-pressed': addMethod === method,
+                'aria-label': t(method === 'local' ? 'cloneMethod' : 'cloudHeading'),
+                disabled: busyAdd,
+                className: cn('min-w-0 flex-1 rounded px-2 py-1 text-xs transition-colors',
+                  addMethod === method ? 'bg-(--chrome-action-hover) text-(--ui-accent) font-medium' : 'text-(--ui-text-secondary)'),
+                onClick: () => changeAddMethod(method), children: t(method === 'local' ? 'cloneMethod' : 'cloudHeading') }, method))
+            }),
+            addMethod === 'local' ? jsxs('div', { className: 'flex flex-col gap-2', children: [
+              jsxs('div', { className: 'flex items-center gap-1.5', children: [
+                jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('cloneTitle') }),
+                jsx(TextInput, { disabled: busyAdd, value: cloneTitle, onChange: setCloneTitle, placeholder: t('cloneTitlePlaceholder') })
+              ] }),
+              jsxs('div', { className: 'flex items-center gap-1.5', children: [
+                jsx('span', { className: 'shrink-0 text-xs text-(--ui-text-tertiary)', children: t('cloneFileLabel') }),
+                jsx('input', {
+                  type: 'file', accept: 'audio/*,.mp3,.wav,.ogg,.webm,.flac,.m4a', hidden: true,
+                  ref: cloneFileRef, disabled: busyAdd,
+                  onChange: (e) => { stopAddPreview(); setCloneFile((e.target.files && e.target.files[0]) || null) }
+                }),
+                jsx(Button, { disabled: busyAdd, onClick: () => { if (cloneFileRef.current) cloneFileRef.current.click() }, children: t('clonePickFile') }),
+                jsx('span', {
+                  className: 'min-w-0 flex-1 truncate text-[0.625rem] text-(--ui-text-quaternary)',
+                  children: cloneFile ? `${cloneFile.name} (${(cloneFile.size / 1024).toFixed(0)} KB)` : t('cloneNoFile')
+                }),
+                VoiceAction({ icon: isPreviewing('clone-sample', cloneFile?.name) ? 'stop' : 'waveform',
+                  label: isPreviewing('clone-sample', cloneFile?.name) ? t('stopPreview') : t('listenSample'),
+                  title: sampleStale ? t('backendStaleTip') : undefined,
+                  disabled: !isPreviewing('clone-sample', cloneFile?.name) && (sampleStale || !cloneFile || !cloneFile.size || cloneFile.size > 8 * 1024 * 1024 || !!playTarget || busyAdd),
+                  onClick: () => isPreviewing('clone-sample', cloneFile?.name) ? stopPreview() : playCloneSample(cloneFile) })
+              ] }),
+              jsx('textarea', {
+                value: cloneTranscript, disabled: busyAdd,
+                rows: 2,
+                placeholder: t('cloneTranscriptPlaceholder'),
+                onChange: (e) => setCloneTranscript(e.target.value),
+                className: 'min-w-0 flex-1 resize-none rounded-md border border-(--ui-stroke-secondary) bg-transparent px-2 py-1 text-xs outline-none focus:border-(--ui-accent)'
+              }),
+              jsx(TextInput, { disabled: busyAdd, value: cloneDesc, onChange: setCloneDesc, placeholder: t('cloneDescPlaceholder') }),
+              jsxs('label', { className: 'flex items-center gap-1.5 text-xs text-(--ui-text-tertiary)', children: [
+                jsx('input', { type: 'checkbox', checked: cloneSelectAfter, disabled: busyAdd, onChange: (e) => setCloneSelectAfter(e.target.checked) }),
+                jsx('span', { children: t('cloneSelectAfter') })
+              ] }),
+              jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: t('cloneHint') }),
+            ] }) : jsxs('div', { className: 'flex flex-col gap-2', children: [
+              jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+                jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: t('cloudIdLabel') }),
+                jsx(FishLink, { url: FISH_VOICE_LIBRARY, t, children: t('cloudBrowse') + ' ↗' })
+              ] }),
+              jsxs('div', { className: 'flex items-center gap-1.5', children: [
+                jsx(TextInput, {
+                  value: cloudId,
+                  placeholder: t('cloudIdPlaceholder'),
+                  disabled: cloudM.isPending || cloudImportM.isPending,
+                  onChange: (v) => { stopAddPreview(); setCloudId(v); setCloudInfo(null); setCloudRights(false) }
+                }),
+                jsx(Button, {
+                  disabled: !parsedCloudId || cloudM.isPending || cloudImportM.isPending,
+                  onClick: () => {
+                    stopAddPreview()
+                    setCloudRights(false)
+                    setCloudInfo(null)
+                    cloudM.mutate(parsedCloudId)
+                  },
+                  children: cloudM.isPending ? '…' : t('cloudFetch')
+                })
+              ] }),
+              jsxs('div', { className: 'text-xs text-(--ui-text-tertiary)', children: [
+                t('cloudHint'), ' ',
+                jsx(FishLink, { url: FISH_TERMS, t, children: t('cloudPolicy') + ' ↗' })
+              ] }),
+              cloudBackendStale ? jsx('div', {
+                className: 'text-xs text-(--ui-text-tertiary)',
+                children: t('cloudBackendStale')
+              }) : null,
+              cloudResult ? jsxs('div', { className: 'flex flex-col gap-2 rounded-md border border-(--ui-stroke-secondary) p-2', children: [
+                jsxs('div', { className: 'text-xs font-medium', children: [
+                  cloudResult.title,
+                  cloudResult.author ? ` — ${cloudResult.author}` : ''
+                ] }),
+                jsx('div', {
+                  className: 'text-[0.625rem] text-(--ui-text-tertiary)',
+                  children: `${(cloudResult.samples || []).filter((s) => s.audio_available).length} ${t('cloudSamples')}`
+                }),
+                cloudSample ? jsxs('div', { className: 'flex items-center gap-2', children: [
+                  jsx('div', { className: 'min-w-0 flex-1 line-clamp-2 text-xs text-(--ui-text-tertiary)', children: cloudSample.text }),
+                  VoiceAction({ icon: isPreviewing('cloud-sample', cloudResult.id) ? 'stop' : 'waveform',
+                    label: isPreviewing('cloud-sample', cloudResult.id) ? t('stopPreview') : t('listenSample'),
+                    title: sampleStale ? t('backendStaleTip') : undefined,
+                    disabled: !isPreviewing('cloud-sample', cloudResult.id) && (sampleStale || !!playTarget || busyAdd),
+                    onClick: () => isPreviewing('cloud-sample', cloudResult.id) ? stopPreview() : playCloudSample(cloudResult.id) })
+                ] }) : jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: t('noImportableSample') }),
+                jsx('div', { className: 'border-t border-(--ui-stroke-secondary) pt-2 text-xs text-(--ui-text-tertiary)', children: t('cloudRightsHint') }),
+                jsxs('label', { className: 'flex items-start gap-1.5 text-xs', children: [
+                  jsx('input', {
+                    type: 'checkbox',
+                    className: 'mt-0.5 shrink-0',
+                    checked: cloudRights,
+                    disabled: cloudBackendStale || cloudImportM.isPending || cloudM.isPending,
+                    onChange: (e) => setCloudRights(e.target.checked)
+                  }),
+                  jsx('span', { children: t('cloudRightsConfirm') })
+                ] }),
+              ] }) : null
+            ] })
+          ] }),
+          jsx(DialogFooter, { children: jsxs('div', { className: 'flex justify-end gap-1.5', children: [
+            jsx(Button, { disabled: busyAdd, onClick: closeAdd, children: t('voiceEditCancel') }),
+            addMethod === 'local' ? jsx(Button, { kind: 'accent',
+              disabled: busyAdd || !!playTarget || !cloneTitle.trim() || !cloneTranscript.trim() || !cloneFile?.size || cloneFile.size > 8 * 1024 * 1024,
+              onClick: () => cloneM.mutate(), children: cloneM.isPending ? '…' : t('cloneCreate') })
+              : jsx(Button, { kind: 'accent',
+                disabled: cloudBackendStale || busyAdd || !!playTarget || !cloudRights || !cloudSample,
+                onClick: () => {
+                  if (!cloudBackendStale && !busyAdd && !playTarget && cloudRights && cloudSample) {
+                    cloudImportM.mutate({ id: cloudResult.id, rightsAcknowledged: cloudRights })
+                  }
+                }, children: cloudImportM.isPending ? t('cloudDownloading') : t('cloudDownload') })
+          ] }) })
+        ] })
+      }) : null,
+
+      confirmClose ? jsx(Dialog, {
+        open: true,
+        onOpenChange: open => { if (!open) setConfirmClose(false) },
+        children: jsxs(DialogContent, { style: { maxWidth: 380 }, children: [
+          jsx(DialogHeader, { children: jsx(DialogTitle, { children: t('unsavedChanges') }) }),
+          jsx('div', { className: 'text-xs text-(--ui-text-secondary)', children: t('discardPrompt') }),
+          jsx(DialogFooter, { children: jsxs('div', { className: 'flex justify-end gap-1.5', children: [
+            jsx(Button, { onClick: () => setConfirmClose(false), children: t('keepEditing') }),
+            jsx(Button, { kind: 'danger', onClick: () => { setConfirmClose(false); onClose?.() }, children: t('discardChanges') })
+          ] }) })
+        ] })
+      }) : null,
 
       // Editing and confirmation use the host's native modal, not the scrolling form.
       editRow && !voiceEditStale ? jsx(Dialog, {
@@ -1232,21 +1376,22 @@ function VoiceDialog({ onClose }) {
       }) : null,
 
       // One compact footer row: Apply (commits node+model+params+staged voice) · Close.
-      jsx(DialogFooter, { children: jsxs('div', { className: 'flex items-center justify-end gap-1.5', children: [
+      jsx(DialogFooter, { children: jsxs('div', { className: 'flex w-full items-center justify-end gap-1.5', children: [
+        dirty && jsx('span', { className: 'min-w-0 flex-1 text-xs text-(--ui-text-tertiary)', children: t('unsavedChanges') }),
         jsx(Button, {
           kind: 'accent',
-          disabled: !!editRow || !ready || applyAllM.isPending || !(settingsDirty || (fish && pendingVoice !== undefined)),
+          disabled: !!editRow || addOpen || confirmClose || !ready || applyAllM.isPending || !(settingsDirty || (fish && voiceDirty)),
           onClick: () => applyAllM.mutate({
             settings: {
               base_url: nd.base_url.trim(), model: chosen.id,
               chunk_chars: pd.chunk_chars,
               ...(fish ? { n_predict: pd.n_predict, seed: pd.seed } : {})
             },
-            voice: fish ? pendingVoice : undefined
+            voice: fish && voiceDirty ? pendingVoice : undefined
           }),
           children: applyAllM.isPending ? '…' : t('applyButton')
         }),
-        jsx(Button, { disabled: !!editRow, onClick: onClose, children: t('close') })
+        jsx(Button, { disabled: !!editRow || addOpen || confirmClose || applyAllM.isPending, onClick: requestClose, children: t('close') })
       ] }) })
     ] })
   })
@@ -1279,7 +1424,7 @@ function Chip() {
           'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
         ),
         type: 'button',
-        onClick: () => { haptic('tap'); if (open) $dialogOpen.set(false); else openVoiceDialog() },
+        onClick: () => { haptic('tap'); if (open) requestDialogClose?.(); else openVoiceDialog() },
         children: phase === 'synth'
           ? jsxs('span', { className: 'inline-flex items-center gap-1', children: [
               jsx('span', { children: '🎙' }),
@@ -1310,7 +1455,7 @@ export default {
       statusOnline: '上線',
       statusOffline: '離線',
       provider: 'Provider',
-      connectionHeading: '連線(API node & 模型)',
+      connectionHeading: '連線',
       nodeLabel: 'API node',
       refreshTip: '重新連線並取得此節點的模型清單',
       unchecked: '尚未檢查',
@@ -1322,10 +1467,20 @@ export default {
       noModels: '此節點沒有可選的語音模型。',
       noModel: '模型不可用',
       modelLabel: '模型',
-      modelHint: '支援參考音色與串流試聽。',
       basicHint: '基本 WAV 合成。此模式不會傳送參考音色或 Fish 專用參數。',
       applyFirst: '套用連線與模型後即可試聽合成語音。',
-      voicesHeading: '聲音',
+      voicesHeading: '音色',
+      previewHeading: '語音試聽',
+      advancedHeading: '進階設定',
+      copyStorage: '複製音色儲存位置',
+      storageCopied: '已複製儲存位置',
+      cloneMethod: '從音檔複製',
+      listenSample: '試聽原始樣本',
+      noImportableSample: '沒有包含逐字稿的可匯入樣本。',
+      unsavedChanges: '尚未套用的變更',
+      discardPrompt: '確定要捨棄尚未套用的設定嗎？已新增或管理的音色不受影響。',
+      keepEditing: '繼續編輯',
+      discardChanges: '捨棄變更',
       voicesRoots: '儲存位置',
       defaultVoice: '預設聲音(無參考)',
       defaultVoiceShort: '預設',
@@ -1361,7 +1516,6 @@ export default {
       synthesizing: '合成中',
       playing: '播放中',
       previewTextPlaceholder: '試聽文字(可留空)…',
-      settingsHeading: '合成參數',
       chunkChars: '分段字數',
       seed: 'seed',
       save: '套用',
@@ -1370,9 +1524,7 @@ export default {
       chipTip: 'llama.cpp TTS — 點擊開啟設定',
       palettePreview: 'llama.cpp TTS:試聽目前聲音',
       paletteSettings: 'llama.cpp TTS:語音設定',
-      cloneHeading: '新增聲音 (clone)',
       cloneAdd: '新增聲音',
-      cloneCancel: '收起',
       cloneTitle: '名稱',
       cloneTitlePlaceholder: '給這個聲音取個名字…',
       cloneFileLabel: '音檔',
@@ -1380,8 +1532,8 @@ export default {
       cloneNoFile: '尚未選擇音檔',
       cloneTranscriptPlaceholder: '台詞 — 音檔裡說了什麼(必填,須與內容相符)…',
       cloneDescPlaceholder: '描述(可留空)…',
-      cloneSelectAfter: '建立後立即選用',
-      cloneHint: '建議 ≤30 秒、清晰人聲;上限 120 秒 / 8MB。存到插件自己的声音目錄(位置見「聲音」區下方)。',
+      cloneSelectAfter: '建立後標記為待選用（仍須套用）',
+      cloneHint: '建議 ≤30 秒、清晰人聲;上限 120 秒 / 8MB。',
       cloneCreate: '建立聲音',
       cloneDone: '声音已建立',
       cloneNeedFile: '請先選擇音檔',
@@ -1418,7 +1570,7 @@ export default {
         statusOnline: 'online',
         statusOffline: 'offline',
         provider: 'Provider',
-        connectionHeading: 'Connection (API node & model)',
+        connectionHeading: 'Connection',
         nodeLabel: 'API node',
         refreshTip: 'Reconnect and fetch models from this node',
         unchecked: 'unchecked',
@@ -1430,10 +1582,20 @@ export default {
         noModels: 'No speech models available on this node.',
         noModel: 'No model',
         modelLabel: 'Model',
-        modelHint: 'Reference voices and streaming previews enabled.',
         basicHint: 'Basic WAV synthesis. Reference audio and Fish settings are omitted.',
         applyFirst: 'Apply the node and model to enable speech previews.',
         voicesHeading: 'Voices',
+        previewHeading: 'Voice preview',
+        advancedHeading: 'Advanced settings',
+        copyStorage: 'Copy voice storage location',
+        storageCopied: 'Storage location copied',
+        cloneMethod: 'Clone from audio',
+        listenSample: 'Listen to sample',
+        noImportableSample: 'No importable sample with a transcript.',
+        unsavedChanges: 'Unsaved changes',
+        discardPrompt: 'Discard unapplied settings? Added voices and library changes are kept.',
+        keepEditing: 'Keep editing',
+        discardChanges: 'Discard changes',
         voicesRoots: 'Storage',
         defaultVoice: 'Default voice (no reference)',
         defaultVoiceShort: 'default',
@@ -1469,7 +1631,6 @@ export default {
         synthesizing: 'Generating',
         playing: 'playing',
         previewTextPlaceholder: 'Preview text (optional)…',
-        settingsHeading: 'Synthesis parameters',
         chunkChars: 'chunk chars',
         seed: 'seed',
         save: 'Apply',
@@ -1478,9 +1639,7 @@ export default {
         chipTip: 'llama.cpp TTS — click for settings',
         palettePreview: 'llama.cpp TTS: Preview current voice',
         paletteSettings: 'llama.cpp TTS: Voice settings',
-        cloneHeading: 'Add voice (clone)',
         cloneAdd: 'Add voice',
-        cloneCancel: 'Collapse',
         cloneTitle: 'Name',
         cloneTitlePlaceholder: 'Name this voice…',
         cloneFileLabel: 'Audio',
@@ -1488,8 +1647,8 @@ export default {
         cloneNoFile: 'no file selected',
         cloneTranscriptPlaceholder: 'Transcript — what the clip says (required, must match the audio)…',
         cloneDescPlaceholder: 'Description (optional)…',
-        cloneSelectAfter: 'Select it right away',
-        cloneHint: "Prefer ≤30s clean voice; limits 120s / 8MB. Saved into the plugin's own voice storage (location shown under Voices).",
+        cloneSelectAfter: 'Select after adding (Apply to activate)',
+        cloneHint: "Prefer ≤30s clean voice; limits 120s / 8MB.",
         cloneCreate: 'Create voice',
         cloneDone: 'Voice created',
         cloneNeedFile: 'Pick an audio file first',

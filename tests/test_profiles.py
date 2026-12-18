@@ -4,6 +4,8 @@ import sys
 import io
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -150,6 +152,33 @@ class Profiles(unittest.TestCase):
         (folder / "reference.wav").write_bytes(wav())
         (folder / "reference.txt").write_text("hello", encoding="utf-8")
         return folder
+
+    def test_clone_source_audition_does_not_create_or_select_voice(self):
+        self._make_voice("existing")
+        self.routes["/selected"]({"id": "existing"})
+        before = self.routes["/voices"]()
+        audition = self.routes["/clone_sample"]
+        result = audition({"audio_b64": base64.b64encode(wav()).decode("ascii")})
+        self.assertTrue(result["ok"])
+        self.assertEqual(base64.b64decode(result["audio_b64"]), wav())
+        self.assertEqual(self.routes["/voices"](), before)
+        for payload in ({}, {"audio_b64": "invalid!"}, {"audio_b64": ""}):
+            self.assertFalse(audition(payload)["ok"])
+        self.assertFalse(audition({"audio_b64": "A" * (12 * 1024 * 1024)})["ok"])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not available")
+    def test_clone_source_mp3_audition_normalizes_to_wav(self):
+        mp3 = subprocess.run(["ffmpeg", "-v", "error", "-f", "wav", "-i", "pipe:0",
+                              "-codec:a", "libmp3lame", "-f", "mp3", "pipe:1"],
+                             input=wav(), capture_output=True, check=True).stdout
+        result = self.routes["/clone_sample"]({"audio_b64": base64.b64encode(mp3).decode("ascii")})
+        self.assertTrue(result["ok"], result)
+        decoded = base64.b64decode(result["audio_b64"])
+        with wave.open(io.BytesIO(decoded), "rb") as f:
+            self.assertEqual(f.getframerate(), 32000)
+            self.assertEqual(f.getnchannels(), 1)
+            self.assertGreater(f.getnframes(), 0)
+        self.assertFalse(self.routes["/voices"]()["voices"])
 
     def test_favorite_is_persistent_profile_local_and_independent_of_selection(self):
         self._make_voice("a")

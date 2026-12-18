@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 import io
+import base64
+import wave
 import json
 import os
 from pathlib import Path
@@ -10,7 +12,7 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 
-from dashboard import tts_cloud
+from dashboard import tts_cloud, tts_common
 
 
 VOICE_ID = "a" * 32
@@ -46,6 +48,12 @@ class Common:
     def _restore_voice(self, vid):
         pass
 
+    _preview_wav = staticmethod(tts_common._preview_wav)
+
+    def _select_voice(self, vid, *, check_only=False):
+        assert check_only
+        return {"ok": (Path(self.root) / vid / "reference.txt").is_file()}
+
 
 class PublicCloudImportTests(unittest.TestCase):
     def setUp(self):
@@ -55,6 +63,7 @@ class PublicCloudImportTests(unittest.TestCase):
         router = Router()
         tts_cloud.setup(router, Common(str(self.root)))
         self.lookup = router.routes["GET", "/cloud_model"]
+        self.preview_sample = router.routes["GET", "/cloud_sample"]
         self.import_voice = router.routes["POST", "/cloud_import"]
         self.voice = {
             "_id": VOICE_ID,
@@ -90,6 +99,38 @@ class PublicCloudImportTests(unittest.TestCase):
         self.assertTrue(result["voice"]["samples"][0]["audio_available"])
         self.assertNotIn("signature", json.dumps(result))
         self.assertEqual(self.urls, [MODEL_URL])
+
+    def test_audition_public_importable_sample_without_saving_or_exposing_url(self):
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as f:
+            f.setparams((1, 2, 24000, 0, "NONE", ""))
+            f.writeframes(bytes(2400))
+        wav_url = "https://example.invalid/preview.wav?signature=temporary-test-value"
+        self.voice["samples"] = [
+            {"title": "No transcript", "text": "", "audio": SAMPLE_URL},
+            {"title": "Importable", "text": "Hello", "audio": wav_url}
+        ]
+        def respond(req, timeout):
+            if req.full_url == wav_url:
+                self.urls.append(req.full_url)
+                return io.BytesIO(audio.getvalue())
+            return self.respond(req, timeout)
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=respond):
+            result = self.preview_sample(VOICE_ID)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["mime"], "audio/wav")
+        self.assertEqual(base64.b64decode(result["audio_b64"]), audio.getvalue())
+        self.assertEqual(self.urls, [MODEL_URL, wav_url])
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertNotIn("signature", json.dumps(result))
+
+    def test_audition_rechecks_public_access_and_rejects_bad_id(self):
+        self.voice["visibility"] = "private"
+        with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
+            self.assertEqual(self.preview_sample("invalid")["kind"], "validation")
+            self.assertEqual(self.preview_sample(VOICE_ID)["kind"], "access")
+        self.assertEqual(self.urls, [MODEL_URL])
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_anonymous_import_saves_audio_transcript_and_safe_metadata(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -133,6 +174,7 @@ class PublicCloudImportTests(unittest.TestCase):
         with patch.object(tts_cloud.urllib.request, "urlopen", side_effect=self.respond):
             result = self.import_voice({"id": VOICE_ID, "rights_acknowledged": True})
         self.assertTrue(result["already_exists"])
+        self.assertFalse(result["voice"]["selectable"])
         self.assertEqual(original.read_bytes(), b"original")
         self.assertEqual(original_metadata.read_text(encoding="utf-8"), '{"id":"original"}')
         self.assertEqual(self.urls, [MODEL_URL])

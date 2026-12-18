@@ -3,14 +3,14 @@ const fs = require('node:fs')
 const assert = require('node:assert/strict')
 const vm = require('node:vm')
 const source = fs.readFileSync(require.resolve('../desktop/plugin.js'), 'utf8')
-let index, items, applied, preview, eventHandler, sample, stoppedPlayback, activeMutation
+let index, items, applied, preview, eventHandler, sample, stoppedPlayback, activeMutation, closeCount = 0, addSample, lastRpc
 const atom = value => ({ get: () => value, set: v => { value = v } })
 const invalidations = []
 const drafts = []
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
-const runtime = {role: "dashboard", revision: "0.3.9", pid: 1234, loaded_at: 10, config_writer: "modern"}
+const runtime = {role: "dashboard", revision: "0.3.10", pid: 1234, loaded_at: 10, config_writer: "modern"}
 const data = {
-  'llamacpp-tts-status': { ok: true, api: 8, settings, runtime },
+  'llamacpp-tts-status': { ok: true, api: 10, settings, runtime },
   'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample', original_title: 'Sample', original_description: 'Original description', custom_name: '', custom_note: '' }] },
   'llamacpp-tts-models': { ok: true, models: [
     { id: 'drama3', profile: 'fish', audio: true },
@@ -22,9 +22,10 @@ const status = data['llamacpp-tts-status']
 const live = { ...data['llamacpp-tts-models'], base_url: settings.base_url, online: true, preferred: 'drama3' }
 status.router = live
 function jsx(type, props) { items.push(props); return props }
-const {VoiceDialog: dialog, Chip, $playTarget, $phase, statusPath} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\npreviewVoice = capturePreview; playSample = captureSample; stopPreview = captureStop; ({VoiceDialog, Chip, $playTarget, $phase, statusPath})', {
+const {VoiceDialog: dialog, Chip, $dialogOpen, $playTarget, $phase, statusPath} = vm.runInNewContext(source.slice(source.indexOf('const ID ='), source.indexOf('export default')) + '\nCTX = {rest: captureRpc}; previewVoice = capturePreview; playSample = captureSample; playCloudSample = captureCloudSample; playCloneSample = captureCloneSample; stopPreview = captureStop; ({VoiceDialog, Chip, $dialogOpen, $playTarget, $phase, statusPath})', {
+  btoa, haptic: () => {}, captureRpc: async (url, options) => { lastRpc = {url, options}; return {ok:true} },
   capturePreview: (...args) => { preview = args },
-  captureSample: id => { sample = id }, captureStop: () => { stoppedPlayback = true },
+  captureSample: id => { sample = id }, captureCloudSample: id => { addSample = ['fish', id] }, captureCloneSample: file => { addSample = ['local', file.name] }, captureStop: () => { stoppedPlayback = true },
   jsx, jsxs: jsx, atom, useValue: x => x.get(), cn: () => '', usePluginI18n: () => x => x,
   useState(value) {
     const id = index++
@@ -38,14 +39,17 @@ const {VoiceDialog: dialog, Chip, $playTarget, $phase, statusPath} = vm.runInNew
   useMutation: options => ({ mutate: p => { applied = p; activeMutation = options } }),
   Tip: 0, Dialog: 1, DialogContent: 2, DialogFooter: 3, DialogHeader: 4, DialogTitle: 5
 })
-function render() { items = []; index = 0; dialog({}) }
+function render() { items = []; index = 0; dialog({onClose: () => { closeCount++ }}) }
 const label = name => items.find(p => p.children === name)
 const select = name => items.find(p => p['aria-label'] === name)
 const previewButton = () => items.find(p => p.label === 'previewButton' || p.label === 'stopPreview')
 render()
 assert.equal(statusPath, '/status?frontend_revision=' + runtime.revision)
 assert(!label('backendRevisionWarn'))
-assert(label('voicesHeading') && label('seed') && label('cloudHeading'))
+assert(label('voicesHeading') && label('previewHeading') && items.find(p => p.label === 'cloneAdd') && !label('seed') && !label('cloudHeading'))
+select('advancedHeading').onClick()
+render()
+assert(label('seed') && label('voicesRoots'))
 assert.equal(select('modelLabel').children.map(p => p.value).join(','), 'drama3,generic')
 select('modelLabel').onChange({target: {value: 'generic'}})
 render()
@@ -64,7 +68,7 @@ render()
 label('applyButton').onClick()
 Object.assign(settings, applied.settings, {profile: 'fish'})
 render()
-assert(label('Sample') && label('cloneHeading') && label('cloudHeading') && label('seed'))
+assert(label('Sample') && items.find(p => p.label === 'cloneAdd') && !label('cloudHeading') && label('seed'))
 console.log('Dialog switch Fish → Basic → Fish passed')
 
 const edit = url => items.find(p => p.placeholder === 'http://127.0.0.1:9932').onChange(url)
@@ -78,24 +82,25 @@ status.router = offline(bad)
 drafts.length = 0
 render()
 assert(label('offlineHint') && select('modelLabel').value === '')
-assert(!label('voicesHeading') && !label('seed') && label('applyButton').disabled)
+assert(label('voicesHeading') && !label('seed') && label('applyButton').disabled && previewButton().disabled)
+assert(select('previewTest').disabled && !select('previewSample').disabled && items.find(p => p.label === 'cloneAdd'))
 assert(chip().includes('statusOffline'))
 render()
 edit(other)
 render()
 assert(label('unchecked') && select('modelLabel').disabled)
-label('refresh').onClick()
+select('refresh').onClick({stopPropagation() {}})
 data['llamacpp-tts-models'] = offline(other)
 render()
-assert(label('offlineHint') && !label('voicesHeading'))
+assert(label('offlineHint') && label('voicesHeading'))
 edit(live.base_url)
 render()
-label('refresh').onClick()
+select('refresh').onClick({stopPropagation() {}})
 render()
-assert(!label('Sample')) // Still seeing the wrong URL's response.
+assert(label('Sample') && select('modelLabel').value === '' && previewButton().disabled) // local library independent of wrong node response.
 data['llamacpp-tts-models'] = live
 render()
-assert(label('Sample') && label('seed') && label('applyFirst'))
+assert(label('Sample') && !label('seed') && label('applyFirst'))
 assert(previewButton().disabled && !label('applyButton').disabled)
 assert(chip().includes('statusOffline'))
 status.router = live
@@ -106,7 +111,7 @@ assert(chip().includes('Sample'))
 status.router = {...live, online: false, cached: true}
 render()
 assert(label('cachedHint') && select('modelLabel').value === 'drama3')
-assert(select('modelLabel').disabled && !label('seed') && !label('Sample'))
+assert(select('modelLabel').disabled && !label('seed') && label('Sample') && previewButton().disabled)
 assert(chip().includes('statusOffline'))
 console.log('Offline, reopen, draft isolation, reconnect and status bar passed')
 
@@ -136,7 +141,7 @@ const choose = text => items.find(p => p.onClick && Array.isArray(p.children)
 const play = () => previewButton().onClick()
 play()
 assert.deepEqual(preview, [null, '', true])
-items.find(p => p.placeholder === 'previewTextPlaceholder').onChange('Hello')
+items.find(p => p.placeholder === 'previewTextPlaceholder').onChange({target: {value: 'Hello'}})
 choose('Sample')
 render()
 play()
@@ -257,15 +262,17 @@ data['llamacpp-tts-status'].api = 8
 status.runtime = {...runtime, revision: '0.3.7'}
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.9 · Backend 0.3.7 · PID 1234'))
+assert(label('UI 0.3.10 · Backend 0.3.7 · PID 1234'))
 assert(!previewButton().disabled)
+select('advancedHeading').onClick()
+render()
 items.find(p => p.type === 'number').onChange({target: {value: '43'}})
 render()
 assert(!label('applyButton').disabled)
 delete status.runtime
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.9 · Backend —'))
+assert(label('UI 0.3.10 · Backend —'))
 assert(!label('applyButton').disabled)
 status.runtime = runtime
 render()
@@ -351,3 +358,117 @@ select('voiceEdit').onClick({stopPropagation() {}})
 render()
 assert(label('voiceEditSave') && !label('voiceRemove'))
 console.log('Favorites, independent selection, native confirmation, safe default, removal and API gating passed')
+
+
+// Compact main, modal Add voice, preview before import, rights gate, staged Apply
+// and dirty-close behavior (including the status-bar entry point).
+async function testAddFlow() {
+  drafts.length = 0
+  const current = data['llamacpp-tts-status']
+  current.api = 10
+  current.runtime = runtime
+  current.settings = settings
+  current.router = live
+  current.selected = {mode: 'none'}
+  const add = () => items.find(p => p.label === 'cloneAdd')
+  render()
+  assert(add() && !label('cloudHeading') && !label('cloneCreate') && !label('seed'))
+  assert(label('previewHeading') && !previewButton().disabled)
+  add().onClick()
+  render()
+  assert(select('cloudHeading')['aria-pressed'] && !select('cloneMethod')['aria-pressed'])
+  assert(label('cloudFetch').disabled)
+  const id = 'a'.repeat(32)
+  items.find(p => p.placeholder === 'cloudIdPlaceholder').onChange(id)
+  render()
+  label('cloudFetch').onClick()
+  assert.equal(applied, id)
+  activeMutation.onSuccess({ok: true, voice: {id, title: 'Cloud voice', samples: [
+    {audio_available: true, text: ''}, {audio_available: true, text: 'Sample transcript'}
+  ]}}, id)
+  render()
+  assert(label('Sample transcript') && select('listenSample') && label('cloudDownload').disabled)
+  select('listenSample').onClick({stopPropagation() {}})
+  assert.deepEqual(addSample, ['fish', id])
+  items.find(p => p.type === 'checkbox').onChange({target: {checked: true}})
+  render()
+  label('cloudDownload').onClick()
+  assert.equal(JSON.stringify(applied), JSON.stringify({id, rightsAcknowledged:true}))
+  await activeMutation.mutationFn(applied)
+  assert.equal(lastRpc.url, '/cloud_import')
+  assert.equal(lastRpc.options.body.select, false)
+  assert.equal(lastRpc.options.body.rights_acknowledged, true)
+  activeMutation.onSuccess({ok: true, voice: {id, title: 'Cloud voice'}}, applied)
+  render()
+  assert(!label('cloudDownload') && !label('applyButton').disabled)
+  assert.equal(current.selected.mode, 'none')
+  label('applyButton').onClick()
+  assert.equal(applied.voice, id)
+  // The main dialog and chip both request a discard confirmation, not unmounting silently.
+  const beforeClose = closeCount
+  label('close').onClick()
+  render()
+  assert(label('discardPrompt') && closeCount === beforeClose)
+  label('keepEditing').onClick()
+  render()
+  assert(!label('discardPrompt') && !label('applyButton').disabled)
+  $dialogOpen.set(true)
+  items = []; Chip()
+  items.find(p => p.type === 'button').onClick()
+  render()
+  assert(label('discardPrompt') && closeCount === beforeClose)
+  label('discardChanges').onClick()
+  assert.equal(closeCount, beforeClose + 1)
+  $dialogOpen.set(false)
+
+  // Clone keeps input local until audition or explicit create. The choice is remembered.
+  drafts.length = 0
+  render()
+  add().onClick()
+  render()
+  select('cloneMethod').onClick()
+  render()
+  assert(label('cloneCreate').disabled && select('listenSample').disabled)
+  const file = {name:'reference.wav', size: 2, arrayBuffer: async () => Uint8Array.from([0,1]).buffer}
+  items.find(p => p.type === 'file').onChange({target: {files:[file]}})
+  items.find(p=>p.placeholder === 'cloneTitlePlaceholder').onChange('Clone')
+  items.find(p=>p.placeholder === 'cloneTranscriptPlaceholder').onChange({target:{value:'Hello'}})
+  render()
+  assert(!select('listenSample').disabled)
+  select('listenSample').onClick({stopPropagation() {}})
+  assert.deepEqual(addSample, ['local', 'reference.wav'])
+  $playTarget.set({source:'clone-sample', voiceId:'reference.wav'})
+  render()
+  assert(label('cloneCreate').disabled)
+  stoppedPlayback = false
+  select('cloudHeading').onClick()
+  assert(stoppedPlayback)
+  $playTarget.set(null)
+  render()
+  select('cloneMethod').onClick()
+  render()
+  assert(!label('cloneCreate').disabled)
+  label('cloneCreate').onClick()
+  await activeMutation.mutationFn()
+  assert.equal(lastRpc.url, '/clone')
+  assert.equal(lastRpc.options.body.select, false)
+  assert.equal(lastRpc.options.body.audio_b64, 'AAE=')
+  activeMutation.onSuccess({ok:true, duration_s:1, voice:{id:'clone',title:'Clone'}})
+  render()
+  assert(!label('cloneCreate') && !label('applyButton').disabled)
+  label('applyButton').onClick()
+  assert.equal(applied.voice, 'clone')
+  assert.equal(current.selected.mode, 'none')
+  drafts.length = 0
+  render()
+  add().onClick()
+  render()
+  assert(select('cloneMethod')['aria-pressed'])
+  // Old backends retain create/import but cannot call the new audition endpoints.
+  current.api = 9
+  items.find(p => p.type === 'file').onChange({target:{files:[file]}})
+  render()
+  assert(select('listenSample').disabled)
+  console.log('Compact dialog, modal add, sample preview, rights gate, stage-on-add, remembered method and dirty close passed')
+}
+testAddFlow().catch(err => { console.error(err); process.exitCode = 1 })

@@ -10,8 +10,8 @@ with that prefix whose file lives in this directory):
 |- tts_common.py    agent-side impl loading, config, voice roots/scan, state file,
 │                  settings helpers, router health probe
 |- tts_status.py    GET  /status
-|- tts_voices.py    GET  /voices, POST /selected, POST /voice_metadata, POST /voice_favorite, POST /voice_remove, POST /clone
-|- tts_cloud.py     GET  /cloud_model, POST /cloud_import  (Fish Audio fetch)
+|- tts_voices.py    GET  /voices, POST /selected, POST /voice_metadata, POST /voice_favorite, POST /voice_remove, POST /clone_sample, POST /clone
+|- tts_cloud.py     GET  /cloud_model, GET /cloud_sample, POST /cloud_import  (Fish Audio fetch)
 |- tts_settings.py  GET/POST /settings  (post-write disk verification)
 |- tts_models.py    GET  /models  ?base_url=<override>
 |- tts_preview.py   POST /preview + GET /preview_job  (async synth jobs)

@@ -1,6 +1,6 @@
 """Voice catalog, voice ID selection, and local clone routes.
 
-Routes: GET /voices, POST /selected, POST /voice_metadata, POST /voice_favorite, POST /voice_remove, POST /clone.
+Routes: GET /voices, POST /selected, POST /voice_metadata, POST /voice_favorite, POST /voice_remove, POST /clone_sample, POST /clone.
 """
 
 from __future__ import annotations
@@ -109,6 +109,18 @@ def setup(router, C) -> None:
     @router.post("/voice_remove")
     def post_voice_remove(payload: dict) -> dict:
         return C._remove_voice(payload)
+
+    @router.post("/clone_sample")
+    def post_clone_sample(payload: dict) -> dict:
+        """Audition a user-picked audio file without saving a voice or changing selection."""
+        encoded = (payload or {}).get("audio_b64")
+        if not isinstance(encoded, str) or len(encoded) > ((_CLONE_MAX_AUDIO_BYTES + 2) // 3 * 4):
+            return {"ok": False, "kind": "validation", "message": "Sample audio is missing or exceeds 8MB."}
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except (ValueError, TypeError):
+            return {"ok": False, "kind": "validation", "message": "Invalid sample audio."}
+        return C._preview_wav(raw)
 
     @router.post("/clone")
     def post_clone(payload: dict) -> dict:

@@ -10,6 +10,7 @@ untracked copies would keep serving stale code after a remount.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.client
 import importlib.util
@@ -17,6 +18,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import sys
 import stat
 import tempfile
@@ -29,7 +32,7 @@ from typing import Any, Optional
 
 PLUGIN_NAME = "llamacpp-tts"
 # Embedded in the actual loaded code (do not read the installed manifest).
-RUNTIME_REVISION = "0.3.9"
+RUNTIME_REVISION = "0.3.10"
 _LOADED_AT = time.time()
 _CONFIG_WRITER = "not_used"
 
@@ -374,6 +377,42 @@ def _selection_snapshot() -> dict:
     """Read the current profile's persisted selection without contacting the API node."""
     return {"ok": True, "selected": _current_selection(),
             "selection_file": str(Path(_state_file()).resolve())}
+
+
+# ------------------------------------------------------------- unsaved sample audition
+
+_SAMPLE_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _preview_wav(raw: bytes) -> dict:
+    """Return a temporary, playable WAV without creating a catalog voice.
+    Preserve compatible WAV clips; normalize other audio locally (up to 120s).
+    Never hand user paths or remote URLs to ffmpeg.
+    """
+    if not raw or len(raw) > _SAMPLE_MAX_BYTES:
+        return {"ok": False, "kind": "validation", "message": "Sample audio must be present and no larger than 8MB."}
+    if not (raw[:4] == b"RIFF" and raw[8:12] == b"WAVE"):
+        ffmpeg = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
+        if not ffmpeg:
+            return {"ok": False, "kind": "io", "message": "ffmpeg not found; cannot preview this audio format."}
+        try:
+            with tempfile.TemporaryDirectory(prefix="llamacpp-tts-audition-") as tmp:
+                src = Path(tmp) / "input"
+                dst = Path(tmp) / "preview.wav"
+                src.write_bytes(raw)
+                result = subprocess.run(
+                    [ffmpeg, "-nostdin", "-y", "-v", "error",
+                     "-protocol_whitelist", "file,pipe",
+                     "-format_whitelist", "mp3,ogg,flac,mov,matroska,webm,aac,wav",
+                     "-i", str(src), "-map", "0:a:0", "-t", "120",
+                     "-ar", "32000", "-ac", "1", "-c:a", "pcm_s16le", str(dst)],
+                    capture_output=True, timeout=10)
+                if result.returncode or not dst.is_file() or dst.stat().st_size > _SAMPLE_MAX_BYTES:
+                    raise ValueError("Invalid audio")
+                raw = dst.read_bytes()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {"ok": False, "kind": "bad_audio", "message": "Could not decode the audio sample."}
+    return {"ok": True, "audio_b64": base64.b64encode(raw).decode("ascii"), "mime": "audio/wav"}
 
 
 # ------------------------------------------------------------- settings

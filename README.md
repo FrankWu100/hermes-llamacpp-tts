@@ -12,9 +12,9 @@ Local text-to-speech integration for [Hermes Agent](https://hermes-agent.nousres
 ## Features
 
 - **API & model selection** — Connect to local or trusted remote speech servers.
-- **Voice management** — Select, preview, rename, annotate, and clone reference voices.
+- **Voice management** — Select, favorite, preview, rename, annotate, remove, and clone reference voices.
 - **Streaming audio** — Listen while generating, with WAV fallback on compatible servers.
-- **Fish Audio integration** — Import authorized public preview samples; no Fish Audio API key is currently required.
+- **Fish Audio integration** — Listen to and import authorized public preview samples; no Fish Audio API key is currently required.
 - **Agent controls** — Manage models, voices, and synthesis settings through chat.
 - **Expressive speech** — English performance cues for compatible Fish-profile models.
 
