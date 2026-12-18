@@ -81,7 +81,7 @@ Select a voice (◐) and click **Play** in **Voice preview** to preview it with 
 
 The main dialog keeps connection, voices and preview visible. **Advanced settings** opens the synthesis parameters and copyable voice storage location. Closing with unapplied settings asks whether to discard them; adding, editing, favoriting and removing library voices are independent of Apply.
 
-Use the star next to a voice to favorite it. Favorites appear above other reference voices without changing the active selection; Default voice stays at the top. The voice list reserves five rows (including Default) and scrolls when there are more voices. The gear opens voice settings. **Remove** opens a separate confirmation with two choices:
+Use the star next to a voice to favorite it. Favorites appear above other reference voices without changing the active selection; Default voice stays at the top. The voice list reserves five rows (including Default) and scrolls when there are more voices. Real rows have subtle separators; unused space has a faint theme-aware background. The gear opens voice settings. **Remove** opens a separate confirmation with two choices:
 
 - **Remove voice only** (default): remove the voice from the current profile's list, keeping its local reference audio, transcript and metadata.
 - **Remove voice and local files**: delete the dedicated voice folder's standard files. This option is available only in the profile's default plugin-managed storage; external roots, linked/shared files, explicitly configured reference files and folders containing unexpected files are protected. If active, the removed voice falls back to Default voice.

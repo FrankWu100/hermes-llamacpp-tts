@@ -7,8 +7,16 @@ let index, items, applied, preview, eventHandler, sample, stoppedPlayback, activ
 const atom = value => ({ get: () => value, set: v => { value = v } })
 const invalidations = []
 const drafts = []
+const navigations = []
+const notifications = []
+let statusError = false
+const hostApi = {
+  navigate: path => navigations.push(path),
+  notify: msg => notifications.push(msg),
+  onEvent: (name, handler) => { assert.equal(name, 'plugin.llamacpp-tts.settings.changed'); eventHandler = handler; return () => {} }
+}
 const settings = { base_url: 'http://localhost:9932', model: 'drama3', profile: 'fish', chunk_chars: 200, seed: 42, n_predict: 2048 }
-const runtime = {role: "dashboard", revision: "0.3.12", pid: 1234, loaded_at: 10, config_writer: "modern"}
+const runtime = {role: "dashboard", revision: "0.3.13", pid: 1234, loaded_at: 10, config_writer: "modern"}
 const data = {
   'llamacpp-tts-status': { ok: true, api: 10, settings, runtime },
   'llamacpp-tts-voices': { ok: true, voices: [{ id: 'sample', title: 'Sample', original_title: 'Sample', original_description: 'Original description', custom_name: '', custom_note: '' }] },
@@ -33,9 +41,9 @@ const {VoiceDialog: dialog, Chip, $dialogOpen, $playTarget, $phase, statusPath} 
     return [drafts[id], v => { drafts[id] = v }]
   },
   useRef: () => ({}), useEffect: f => f(), useLayoutEffect: f => f(),
-  host: {notify: () => {}, onEvent: (name, handler) => { assert.equal(name, 'plugin.llamacpp-tts.settings.changed'); eventHandler = handler; return () => {} }},
+  host: hostApi,
   queryClient: {invalidateQueries: ({queryKey}) => invalidations.push(queryKey[0]), setQueryData: ([key], updater) => { data[key] = updater(data[key]) }},
-  useQuery: q => ({data: data[q.queryKey[0]]}),
+  useQuery: q => ({data: data[q.queryKey[0]], isError: q.queryKey[0] === 'llamacpp-tts-status' && statusError}),
   useMutation: options => ({ mutate: p => { applied = p; activeMutation = options } }),
   Tip: 0, Dialog: 1, DialogContent: 2, DialogFooter: 3, DialogHeader: 4, DialogTitle: 5
 })
@@ -182,14 +190,89 @@ assert.equal(defaultRow.style.height, 40)
 assert.equal(voiceList().style.height, 5 * defaultRow.style.height + 2)
 assert.equal(voiceList().style.flexShrink, 0)
 assert(items.filter(p => p['data-voice-id']).every(p => p.style.height === defaultRow.style.height))
+assert(defaultRow.style.borderBottom)
+assert(items.filter(p => p['data-voice-id']).every(p => p.style.borderBottom === defaultRow.style.borderBottom))
+const blank = () => items.find(p => p['data-voice-empty'] === true)
+assert.equal(blank().style.height, 120)
+assert.equal(blank().style.opacity, 0.025)
+assert.equal(blank()['aria-hidden'], true)
 const originalRows = data['llamacpp-tts-voices'].voices
 data['llamacpp-tts-voices'].voices = Array.from({length: 9}, (_, i) => ({id: 'voice' + i, title: 'Voice ' + i}))
 render()
 assert.equal(voiceList().children.length, 10)
+assert(!blank())
+assert.equal(voiceList().children.at(-1).style.borderBottom, 'none')
 assert.equal(voiceList().style.height, 202)
 assert(items.filter(p => p['data-voice-id']).every(p => p.style.height === 40))
 data['llamacpp-tts-voices'].voices = originalRows
 console.log('Native event refresh and default voice UI passed')
+
+// Native updater handoff: only shown for a known Hermes receipt, no additional RPC.
+drafts.length = 0
+render()
+assert(!label('pluginUpdate'))
+status.plugin_update_available = false
+render()
+assert(!label('pluginUpdate'))
+status.plugin_update_available = true
+render()
+const update = () => label('pluginUpdate')
+assert(update() && !update().disabled)
+assert.equal(update().style.marginRight, 6)
+const footer = items.find(p => p.style?.gap === 6 && Array.isArray(p.children)
+  && p.children.some(c => c?.children === 'pluginUpdate'))
+assert(footer)
+assert.equal(footer.children.filter(Boolean).map(p => p.children).join(','), 'pluginUpdate,applyButton,close')
+const updatePath = '/capabilities?tab=plugins&plugin=llamacpp-tts'
+let beforeUpdateClose = closeCount
+const rpcBeforeUpdate = lastRpc
+update().onClick()
+assert.equal(navigations.at(-1), updatePath)
+assert.equal(closeCount, beforeUpdateClose + 1)
+assert.equal(lastRpc, rpcBeforeUpdate)
+drafts.length = 0
+render()
+choose('Sample')
+render()
+const previousNavigations = navigations.length
+beforeUpdateClose = closeCount
+update().onClick()
+render()
+assert(label('discardPrompt') && navigations.length === previousNavigations && closeCount === beforeUpdateClose)
+label('keepEditing').onClick()
+render()
+assert(!label('applyButton').disabled && !label('discardPrompt'))
+update().onClick()
+render()
+label('discardChanges').onClick()
+assert.equal(navigations.length, previousNavigations + 1)
+assert.equal(closeCount, beforeUpdateClose + 1)
+assert.equal(navigations.at(-1), updatePath)
+drafts.length = 0
+render()
+$playTarget.set({source:'main',voiceId:'sample'})
+render()
+assert(update().disabled)
+$playTarget.set(null)
+const navigate = hostApi.navigate
+hostApi.navigate = undefined
+render()
+assert(!update())
+hostApi.navigate = () => { throw new Error('unavailable') }
+render()
+beforeUpdateClose = closeCount
+update().onClick()
+assert.equal(closeCount, beforeUpdateClose)
+assert.equal(notifications.at(-1).message, 'pluginUpdateNavigationError')
+hostApi.navigate = navigate
+statusError = true
+render()
+assert(!update())
+statusError = false
+delete status.plugin_update_available
+render()
+assert(!update())
+console.log('Native cached-update affordance, gap, missing capability, dirty handoff and navigation failure passed')
 
 // Edit metadata without selecting a different reference or applying TTS settings.
 render()
@@ -289,7 +372,7 @@ data['llamacpp-tts-status'].api = 8
 status.runtime = {...runtime, revision: '0.3.7'}
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.12 · Backend 0.3.7 · PID 1234'))
+assert(label('UI 0.3.13 · Backend 0.3.7 · PID 1234'))
 assert(!previewButton().disabled)
 select('advancedHeading').onClick()
 render()
@@ -299,7 +382,7 @@ assert(!label('applyButton').disabled)
 delete status.runtime
 render()
 assert(label('backendRevisionWarn'))
-assert(label('UI 0.3.12 · Backend —'))
+assert(label('UI 0.3.13 · Backend —'))
 assert(!label('applyButton').disabled)
 status.runtime = runtime
 render()
@@ -320,7 +403,7 @@ data['llamacpp-tts-voices'] = {ok: true, selected: status.selected, voices: [
 render()
 const voiceRows = () => items.filter(p => p['data-voice-id'])
 assert.equal(voiceRows().map(p => p['data-voice-id']).join(','), 'z,a,sample')
-assert(voiceRows()[1].style.borderTop)
+assert(voiceRows().every(p => p.style.borderBottom && !p.style.borderTop))
 const sampleRow = voiceRows().find(p => p['data-voice-id'] === 'sample')
 let star = sampleRow.children.find(p => p && p['aria-label'] === 'favoriteVoice')
 let starStopped = false

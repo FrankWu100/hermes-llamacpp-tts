@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import sys
+from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
 
@@ -80,6 +82,42 @@ class RuntimeDiagnostics(unittest.TestCase):
         self.assertEqual(result["runtime"]["pid"], os.getpid())
         self.assertIsNone(result["runtime"]["revision"])
         self.assertEqual(result["runtime"]["config_writer"], "unknown")
+
+    def test_update_uses_native_cached_result_and_current_profile_only(self):
+        constants = ModuleType("hermes_constants")
+        constants.get_hermes_home = Mock(return_value=Path("profile-a"))
+        cadence = ModuleType("hermes_cli.plugins_cadence")
+        cadence.snapshot_installs = Mock(return_value={"llamacpp-tts": {"revision": "installed"}})
+        cadence.cached_git_updates = Mock(return_value={"llamacpp-tts": "new-revision"})
+        cadence.run_checks = Mock(side_effect=AssertionError("must not check for updates"))
+        route = self.status_route(self.common())
+        with patch.dict(sys.modules, {"hermes_constants": constants,
+                                      "hermes_cli.plugins_cadence": cadence}):
+            self.assertIs(route()["plugin_update_available"], True)
+            cadence.snapshot_installs.assert_called_once_with(Path("profile-a") / "plugins")
+            cadence.cached_git_updates.assert_called_once_with(cadence.snapshot_installs.return_value)
+            constants.get_hermes_home.return_value = Path("profile-b")
+            cadence.cached_git_updates.return_value = {"other-plugin": "new-revision"}
+            self.assertIs(route()["plugin_update_available"], False)
+            cadence.snapshot_installs.assert_called_with(Path("profile-b") / "plugins")
+            cadence.cached_git_updates.return_value = {"llamacpp-tts": ""}
+            self.assertIs(route()["plugin_update_available"], False)
+            cadence.cached_git_updates.side_effect = OSError("cache unreadable")
+            self.assertTrue(route()["ok"])
+            self.assertIs(route()["plugin_update_available"], False)
+        cadence.run_checks.assert_not_called()
+
+    def test_update_capability_absent_is_silent(self):
+        constants = ModuleType("hermes_constants")
+        constants.get_hermes_home = Mock()
+        # An older Hermes may ship the module but not the native cache reader.
+        old_cadence = ModuleType("hermes_cli.plugins_cadence")
+        with patch.dict(sys.modules, {"hermes_constants": constants,
+                                      "hermes_cli.plugins_cadence": old_cadence}):
+            result = self.status_route(self.common())()
+            self.assertTrue(result["ok"])
+            self.assertIs(result["plugin_update_available"], False)
+        constants.get_hermes_home.assert_not_called()
 
     def test_agent_runtime_distinguishes_tools_and_config_revision(self):
         with patch.object(C, "_CONFIG_WRITER", "legacy"):

@@ -8,10 +8,30 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 import re
 from typing import Optional
 
 API_VERSION = 10
+
+
+def _known_plugin_update(plugin_name: str) -> bool:
+    """Use Hermes's existing Git update receipt for the request's profile.
+
+    The native reader checks install provenance (including pins and changes
+    since the check). Never run the updater/checker or list the live catalog.
+    """
+    try:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.plugins_cadence import cached_git_updates, snapshot_installs
+
+        installs = snapshot_installs(Path(get_hermes_home()) / "plugins")
+        target = cached_git_updates(installs).get(plugin_name)
+        return isinstance(target, str) and bool(target.strip())
+    except Exception:
+        # Optional host capability: old or unreadable receipt means unknown.
+        # It must never interfere with speech settings or availability.
+        return False
 
 
 def setup(router, C) -> None:
@@ -47,6 +67,7 @@ def setup(router, C) -> None:
             "ok": True,
             "api": API_VERSION,
             "runtime": info,
+            "plugin_update_available": _known_plugin_update(C.PLUGIN_NAME),
             "provider": provider,
             "provider_is_llamacpp": provider == C.PLUGIN_NAME,
             "router": router_state,

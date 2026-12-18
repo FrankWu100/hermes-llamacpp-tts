@@ -32,7 +32,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const ID = 'llamacpp-tts'
-const FRONTEND_REVISION = '0.3.12'
+const FRONTEND_REVISION = '0.3.13'
 const statusPath = '/status?frontend_revision=' + encodeURIComponent(FRONTEND_REVISION)
 
 /** Set in register(); components below close over it. */
@@ -67,11 +67,23 @@ const PREVIEW_CONTROL_STYLE = { height: 28, minHeight: 28, boxSizing: 'border-bo
 
 // Five equally sized rows, including Default; overflow scrolls within the list.
 const VOICE_ROW_HEIGHT = 40
-const VOICE_ROW_STYLE = { height: VOICE_ROW_HEIGHT, boxSizing: 'border-box' }
+const VOICE_ROW_STYLE = {
+  height: VOICE_ROW_HEIGHT, boxSizing: 'border-box',
+  borderBottom: '1px solid var(--ui-stroke-secondary)'
+}
 const VOICE_LIST_STYLE = {
   height: VOICE_ROW_HEIGHT * 5 + 2, boxSizing: 'border-box', flexShrink: 0,
   overflowY: 'auto', scrollbarWidth: 'thin',
   scrollbarColor: 'var(--ui-stroke-secondary, #888) transparent'
+}
+
+// Use the host's native plugin manager; the plugin never runs an update itself.
+const PLUGIN_SETTINGS_ROUTE = '/capabilities?tab=plugins&plugin=' + encodeURIComponent(ID)
+const UPDATE_BUTTON_STYLE = {
+  marginRight: 6,
+  borderColor: 'var(--ui-warm, #c69026)',
+  color: 'color-mix(in srgb, var(--ui-warm, #c69026) 70%, var(--ui-text-primary, #333))',
+  backgroundColor: 'color-mix(in srgb, var(--ui-warm, #c69026) 10%, transparent)'
 }
 
 const FISH_VOICE_LIBRARY = 'https://fish.audio/app/voice-library/'
@@ -587,7 +599,7 @@ function VoiceDialog({ onClose }) {
   const [nodeDraft, setNodeDraft] = useState(null)
   const [paramsDraft, setParamsDraft] = useState(null)
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  const [confirmClose, setConfirmClose] = useState(false)
+  const [confirmClose, setConfirmClose] = useState(null)
 
   const statusQ = useQuery({
     queryKey: ['llamacpp-tts-status'],
@@ -596,6 +608,8 @@ function VoiceDialog({ onClose }) {
   })
   const status = statusQ.data?.ok ? statusQ.data : null
   const settings = status?.settings
+  const updateAvailable = status?.plugin_update_available === true
+    && !statusQ.isError && typeof host.navigate === 'function'
   const nd = nodeDraft || settings || {}
   const base = nodeKey(nd.base_url)
   const active = base === nodeKey(settings?.base_url)
@@ -879,11 +893,25 @@ function VoiceDialog({ onClose }) {
   const dirty = settingsDirty || voiceDirty
   const chooseVoice = id => setPendingVoice(id === currentVoice || id === pendingVoice ? undefined : id)
   const busyAdd = cloneM.isPending || cloudM.isPending || cloudImportM.isPending
-  const requestClose = () => {
-    if ((voiceEdit && voices.voices.some(v => v.id === voiceEdit.id) && backendApi >= VOICE_EDIT_API_MIN) || addOpen || confirmClose || applyAllM.isPending) return
-    if (dirty) setConfirmClose(true)
-    else onClose?.()
+  const finishExit = action => {
+    if (action === 'update') {
+      try {
+        host.navigate(PLUGIN_SETTINGS_ROUTE)
+      } catch (_) {
+        host.notify({ kind: 'error', message: t('pluginUpdateNavigationError') })
+        return
+      }
+    }
+    onClose?.()
   }
+  const requestExit = action => {
+    if ((voiceEdit && voices.voices.some(v => v.id === voiceEdit.id) && backendApi >= VOICE_EDIT_API_MIN) || addOpen || confirmClose || applyAllM.isPending) return
+    if (action === 'update' && (!updateAvailable || playTarget)) return
+    if (dirty) setConfirmClose(action)
+    else finishExit(action)
+  }
+  const requestClose = () => requestExit('close')
+  const requestUpdate = () => requestExit('update')
   useEffect(() => {
     requestDialogClose = requestClose
     return () => { if (requestDialogClose === requestClose) requestDialogClose = null }
@@ -1029,8 +1057,8 @@ function VoiceDialog({ onClose }) {
               }),
               ...sortedVoices.map((v, index) => jsxs('div', {
                 'data-voice-id': v.id,
-                style: { ...VOICE_ROW_STYLE, ...(!v.favorite && sortedVoices[index - 1]?.favorite
-                  ? { borderTop: '1px solid var(--ui-stroke-secondary)' } : {}) },
+                style: index === sortedVoices.length - 1 && sortedVoices.length >= 4
+                  ? { ...VOICE_ROW_STYLE, borderBottom: 'none' } : VOICE_ROW_STYLE,
                 className: cn('flex cursor-pointer items-center gap-2 px-2 py-1 text-xs transition-colors',
                   (selected.id === v.id || pendingVoice === v.id) ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
                   pendingVoice === v.id && 'ring-1 ring-(--ui-accent) ring-inset'),
@@ -1082,7 +1110,15 @@ function VoiceDialog({ onClose }) {
                     })
                   ] })
                 ]
-              }, v.id))
+              }, v.id)),
+              ...(sortedVoices.length < 4 ? [jsx('div', {
+                'aria-hidden': true, 'data-voice-empty': true,
+                style: {
+                  height: VOICE_ROW_HEIGHT * (4 - sortedVoices.length),
+                  background: 'var(--ui-text-primary, currentColor)', opacity: 0.025,
+                  pointerEvents: 'none'
+                }
+              })] : [])
             ] }),
             voiceEditStale && !backendStale ? jsx('div', {
               className: 'text-xs text-(--ui-text-tertiary)', children: t('voiceEditReload')
@@ -1313,13 +1349,13 @@ function VoiceDialog({ onClose }) {
 
       confirmClose ? jsx(Dialog, {
         open: true,
-        onOpenChange: open => { if (!open) setConfirmClose(false) },
+        onOpenChange: open => { if (!open) setConfirmClose(null) },
         children: jsxs(DialogContent, { style: { maxWidth: 380 }, children: [
           jsx(DialogHeader, { children: jsx(DialogTitle, { children: t('unsavedChanges') }) }),
           jsx('div', { className: 'text-xs text-(--ui-text-secondary)', children: t('discardPrompt') }),
           jsx(DialogFooter, { children: jsxs('div', { className: 'flex justify-end gap-1.5', children: [
-            jsx(Button, { onClick: () => setConfirmClose(false), children: t('keepEditing') }),
-            jsx(Button, { kind: 'danger', onClick: () => { setConfirmClose(false); onClose?.() }, children: t('discardChanges') })
+            jsx(Button, { onClick: () => setConfirmClose(null), children: t('keepEditing') }),
+            jsx(Button, { kind: 'danger', onClick: () => { const action = confirmClose; setConfirmClose(null); finishExit(action) }, children: t('discardChanges') })
           ] }) })
         ] })
       }) : null,
@@ -1399,9 +1435,14 @@ function VoiceDialog({ onClose }) {
         ] })
       }) : null,
 
-      // One compact footer row: Apply (commits node+model+params+staged voice) · Close.
-      jsx(DialogFooter, { children: jsxs('div', { className: 'flex w-full items-center justify-end gap-1.5', children: [
+      // One compact footer row: optional native Update · Apply · Close.
+      jsx(DialogFooter, { children: jsxs('div', { className: 'flex w-full items-center justify-end', style: { gap: 6 }, children: [
         dirty && jsx('span', { className: 'min-w-0 flex-1 text-xs text-(--ui-text-tertiary)', children: t('unsavedChanges') }),
+        updateAvailable && jsx(Button, {
+          disabled: !!editRow || addOpen || !!confirmClose || applyAllM.isPending || !!playTarget,
+          style: UPDATE_BUTTON_STYLE, title: t('pluginUpdateTip'),
+          onClick: requestUpdate, children: t('pluginUpdate')
+        }),
         jsx(Button, {
           kind: 'accent',
           disabled: !!editRow || addOpen || confirmClose || !ready || applyAllM.isPending || !(settingsDirty || (fish && voiceDirty)),
@@ -1531,6 +1572,9 @@ export default {
       voiceEditCancel: '取消',
       voiceEditSaved: '音色資料已儲存',
       voiceEditReload: '重新載入插件後即可編輯音色資料。',
+      pluginUpdate: '更新',
+      pluginUpdateTip: 'Hermes 已確認有更新。前往插件管理。',
+      pluginUpdateNavigationError: '無法開啟 Hermes 插件管理。',
       applyButton: '套用',
       applyDone: '已套用',
       backendStaleWarn: '後端 API 過舊 — 重新載入插件，若仍未更新，請重啟 Hermes Gateway 與 Desktop。',
@@ -1650,6 +1694,9 @@ export default {
         voiceEditCancel: 'Cancel',
         voiceEditSaved: 'Voice details saved',
         voiceEditReload: 'Reload the plugin to edit voice details.',
+        pluginUpdate: 'Update',
+        pluginUpdateTip: 'Update available in Hermes. Open plugin management.',
+        pluginUpdateNavigationError: 'Could not open Hermes plugin management.',
         applyButton: 'Apply',
         applyDone: 'Applied',
         backendStaleWarn: 'Backend API is older. Reload the plugin; if this persists, restart Hermes Gateway and Desktop.',

@@ -14,7 +14,7 @@ hermes plugins enable llamacpp-tts
 hermes config set tts.provider llamacpp-tts
 ```
 
-The installer may preserve the previous enable state when replacing an existing plugin; explicitly enable it afterwards. For updates, run `hermes plugins check-updates` and `hermes plugins update llamacpp-tts`. A new session may be required to load updated Python tools and skills.
+The installer may preserve the previous enable state when replacing an existing plugin; explicitly enable it afterwards. For updates, run `hermes plugins check-updates` and `hermes plugins update llamacpp-tts`. A new session may be required to load updated Python tools and skills. If Hermes has already detected an update for this Git-managed plugin, Voice settings shows an **Update** button that opens the native Plugins page and focuses this package. The plugin reads Hermes's cached result for the active profile through its existing status request; it does not initiate update checks or install updates. Missing or unsupported cache/navigation capabilities simply hide the button.
 
 If migrating from a manual installation, back up the previous plugin directory outside the active `plugins/` directory before installing from Git. Keep the existing Hermes configuration, `voices/llamacpp-tts/` and `plugin-data/llamacpp-tts/`. Do not mix the manual installer with an existing Git-managed installation.
 
